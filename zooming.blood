@@ -29,7 +29,7 @@ fn Browser.zoom_for(b: Browser, t: u64) -> f32 {
 /// The size of a tab is that of its site from now on.
 fn Browser.keep_zoom(mut b: Browser, t: u64) needs { std.sys.Fs } {
     let (key, zoom) = (zoom_key(b.tabs[t].url), b.tabs[t].zoom)
-    if !b.options.window || b.is_driven || key == "" { return }
+    if !b.options.window || !b.options.keeps_past || b.is_driven || key == "" { return }
     if zoom == 1.0 { let _ = b.profile.zooms.remove(key) } else { b.profile.zooms.insert(key.clone(), zoom) }
     for x in mut b.tabs { if zoom_key(x.url) == key { x.zoom = zoom } }
     b.save_zooms()

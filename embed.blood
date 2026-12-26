@@ -32,6 +32,9 @@ struct HostTab {
     asking: u32 = 0
 }
 
+/// The other program knows by its size whose a number is.
+const FIRST_NUMBER: u32 = 500_000_000
+
 struct Embed {
     fd: i32
     unread: std.bytes.Bytes
@@ -59,7 +62,11 @@ struct Embed {
     /// How often the button that is down was pressed in a row.
     clicks: u8 = 1
     /// The last question of a page, and the tab it is from.
-    asked: u32 = 0
+    asked: u32 = FIRST_NUMBER
+    /// How large everything is, times what the screen wants.
+    zoom: f32 = 1.0
+    /// The other program needs us no longer.
+    leaves: bool = false
     /// What the menu that is open offers, and what it is about.
     offers: Vec<str> = []
     spot: Vec<str> = []
@@ -99,7 +106,6 @@ fn embed(folder: str) -> u8 needs { Machine, std.sys.Unix, std.tasks.Tasks } {
     let e = Embed { fd: line, unread: std.bytes.Bytes.new(), room, beat_at: std.u64.MAX, peek_at: std.u64.MAX, folder: folder.clone(), dots: (1100, 700), view: page.View { width: 1100.0, height: 700.0, scale: 1.0, ..DEFAULT_VIEW } }
     let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, keeps_past: false, profile: "platelet" }
     let r = try with_browser(move options, { mut b =>
-        e.say("version $VERSION")
         e.say("ready")
         loop {
             let news = b.wait([Watch { fd: e.fd, write: !e.unsaid.is_empty() }], if e.next() == std.u64.MAX { .None } else { .Some(e.next()) })
@@ -234,16 +240,16 @@ fn Embed.fetch(mut e: Embed, b: Browser) {
         if e.ended.contains(d.id) || d.path == "" && d.error == "" { continue }
         if !e.begun.contains(d.id) {
             e.begun.push(d.id)
-            let line = "dl ${d.id} start ${d.path}"
+            let line = "dl ${d.id + FIRST_NUMBER} start ${d.path}"
             e.say(line)
         }
         if d.is_running() {
-            e.say("dl ${d.id} got ${d.got} ${d.size ?? 0}")
+            e.say("dl ${d.id + FIRST_NUMBER} got ${d.got} ${d.size ?? 0}")
             continue
         }
         e.ended.push(d.id)
         let end = if d.error == "" { "done ${d.got}" } else if d.error == STOPPED { "fail Stopped." } else { "fail ${d.error}" }
-        e.say("dl ${d.id} $end")
+        e.say("dl ${d.id + FIRST_NUMBER} $end")
     }
 }
 
@@ -293,6 +299,7 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
             let line = "title $name ${b.tabs[t].title}"
             e.say(line)
         }
+        if b.tabs[t].zoom != e.zoom { b.zoom(e.guests[i].tab, e.zoom) }
         if b.tabs[t].icon.len() != e.guests[i].icon {
             e.guests[i].icon = b.tabs[t].icon.len()
             if small_icon(b.tabs[t].icon) is .Some(data) { e.say("icon $name $data") }
@@ -383,7 +390,7 @@ fn Embed.read(mut e: Embed, mut b: Browser) -> bool needs { Machine } {
         e.unread = move rest
     }
     for l in lines { e.obey(mut b, l) }
-    true
+    !e.leaves
 }
 
 /// The next word of a line, which is taken off it.
@@ -393,6 +400,8 @@ priv fn word(mut line: str) -> str {
     line = if at < line.len() { line[at + 1..].clone() } else { "" }
     w
 }
+
+priv fn number_of(text: str) -> u32 { (std.num.parse_u64(text) ?? 0).to_u32() }
 
 priv fn number(mut line: str) -> f32 { (std.num.parse_f64(word(mut line)) ?? 0.0).to_f32() }
 
@@ -551,6 +560,24 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             b.blocking.hosts = if rest == "" { "" } else { std.sys.Fs.read_text(rest) ?? "" }
             return
         }
+        "zoom" => {
+            e.zoom = number(mut rest).clamp(0.25, 5.0)
+            return e.follow(mut b)
+        }
+        "quit" => {
+            e.leaves = true
+            return
+        }
+        "clear-data" => return b.forget_data(.All)
+        "forget-site" => {
+            for start in ["https://", "http://", "https://www.", "http://www."] { b.forget_data(.Of("$start$rest")) }
+            return
+        }
+        "dl-stop" => {
+            let n = number_of(rest)
+            if n > FIRST_NUMBER { b.stop_download(n - FIRST_NUMBER) }
+            return
+        }
         "light-sites" => {
             b.blocking.light = [w.clone() for w in rest.split(" ") if w != ""]
             return
@@ -592,6 +619,10 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         if e.at(name) is .Some(i) { return b.visit(e.guests[i].tab, rest) }
         let tab = b.open_tab(rest, false)
         if tab != 0 { e.guests.push(HostTab { name, tab, ways: (false, false) }) }
+        return
+    }
+    if what == "show" && e.at(name) is .None {
+        e.front = 0
         return
     }
     let i = e.at(name) ?? return
@@ -660,7 +691,6 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         "find" => b.find(tab, rest, false)
         "find-next" => b.find(tab, "", false)
         "find-prev" => b.find(tab, "", true)
-        "zoom" => b.zoom(tab, number(mut rest))
         _ => {}
     }
 }
