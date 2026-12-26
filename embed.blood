@@ -1,0 +1,604 @@
+/// The browser inside another program's window, for Platelet: `hemo --embed FOLDER`. That program listens at `FOLDER/s`,
+/// says one command a line, such as `load 3 https://example.com/`, and hears lines like `title 3 Example`. Pictures of the page in
+/// front lie in `FOLDER/frames`: two buffers in turn, and `frame TAB BUFFER WIDTH HEIGHT` says that one is complete. The next
+/// waits until `ack` came.
+namespace hemo
+
+/// What one buffer has room for.
+const MOST_ACROSS: u32 = 4096
+const MOST_HIGH: u32 = 2304
+const BUFFER: u64 = 4096 * 2304 * 4
+
+/// A line that never ends isn't one.
+const LONGEST_LINE: u64 = 4 << 20
+
+/// How far a notch of the wheel goes, in CSS pixels.
+const NOTCH_GOES: f32 = 120.0
+
+/// A tab of the other program.
+struct HostTab {
+    /// What the other program calls it.
+    name: u64
+    tab: u32
+    title: str = ""
+    url: str = ""
+    link: str = ""
+    pointer: u32 = 0
+    icon: u64 = 0
+    loading: bool = false
+    crashed: bool = false
+    ways: (bool, bool)
+    /// The number of the question it waits for, or 0.
+    asking: u32 = 0
+}
+
+struct Embed {
+    fd: i32
+    unread: std.bytes.Bytes
+    unsaid: str = ""
+    /// Where both buffers begin in this process.
+    room: u64
+    buffer: u64 = 0
+    /// The other program still reads a buffer.
+    waits: bool = false
+    /// The page has painted since the last picture.
+    fresh: bool = false
+    /// Pages that wait to hear that their picture was shown.
+    ahead: Vec<u32> = []
+    /// When the screen begins with its next picture, by our own count.
+    beat_at: u64
+    guests: Vec<HostTab> = []
+    front: u64 = 0
+    dots: (u32, u32)
+    dense: f32 = 1.0
+    view: page.View
+    buttons: u8 = 0
+    /// Keys that are down.
+    held: Vec<u32> = []
+    over: bool = false
+    /// How often the button that is down was pressed in a row.
+    clicks: u8 = 1
+    /// The last question of a page, and the tab it is from.
+    asked: u32 = 0
+    /// What the menu that is open offers, and what it is about.
+    offers: Vec<str> = []
+    spot: Vec<str> = []
+    /// Downloads whose start was told, and those whose end was.
+    begun: Vec<u32> = []
+    ended: Vec<u32> = []
+}
+
+fn embed(folder: str) -> u8 needs { Machine, std.sys.Unix, std.tasks.Tasks } {
+    let link = std.sys.Unix.connect("$folder/s") catch { _ => return 1 }
+    // Open as long as the program runs.
+    let line = std.os.into_raw(move link)
+    let paper = std.sys.Fs.open("$folder/frames", .CreateNew) catch { _ => return 1 }
+    // The other program reads at places in the file, so it has to be as large as both.
+    let raw = std.os.into_raw(move paper)
+    let _ = Paper.ftruncate(raw, (BUFFER * 2).to_i64()) catch { std.os.Errno { .. } => return 1 }
+    std.sys.Fs.close(std.os.from_raw(raw)) ?? ()
+    let paper = std.sys.Fs.open("$folder/frames", .ReadWriteCreate) catch { _ => return 1 }
+    let (read_and_write, shared): (i32, i32) = (3, 1)
+    let raw = std.os.into_raw(move paper)
+    let room = Paper.mmap(0, BUFFER * 2, read_and_write, shared, raw, 0)
+    std.sys.Fs.close(std.os.from_raw(raw)) ?? ()
+    if room == std.u64.MAX { return 1 }
+    let e = Embed { fd: line, unread: std.bytes.Bytes.new(), room, beat_at: std.u64.MAX, dots: (1100, 700), view: page.View { width: 1100.0, height: 700.0, scale: 1.0, ..DEFAULT_VIEW } }
+    let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, profile: "platelet" }
+    let r = try with_browser(move options, { mut b =>
+        e.say("version $VERSION")
+        e.say("ready")
+        loop {
+            let news = b.wait([Watch { fd: e.fd, write: !e.unsaid.is_empty() }], if e.beat_at == std.u64.MAX { .None } else { .Some(e.beat_at) })
+            for n in move news { if !e.hear(mut b, move n) { return } }
+            let now = std.sys.Clock.now()
+            if now >= e.beat_at {
+                e.beat_at = std.u64.MAX
+                b.beat(now)
+            }
+            e.show(mut b)
+            if !e.speak() { return }
+        }
+    })
+    if r.is_ok() { 0 } else { 1 }
+}
+
+fn Embed.say(mut e: Embed, line: str) { e.unsaid.push("${line.replace("\n", " ")}\n") }
+
+/// Sends what there is to say. `false` if nobody listens any more.
+fn Embed.speak(mut e: Embed) -> bool needs { Machine } {
+    if e.unsaid.is_empty() { return true }
+    let fd = std.os.from_raw(e.fd)
+    let ok = true
+    std.sys.Fs.write_all(fd, std.bytes.of_str(e.unsaid)) catch { _ => ok = false }
+    let _ = std.os.into_raw(move fd)
+    e.unsaid = ""
+    ok
+}
+
+/// `false` when the other program is gone.
+fn Embed.hear(mut e: Embed, mut b: Browser, move n: News) -> bool needs { Machine } {
+    match move n {
+        .Ready(fd) if fd == e.fd => return e.read(mut b)
+        .Tabs => e.follow(mut b)
+        .Frame { page, .. } => {
+            if !e.ahead.contains(page) { e.ahead.push(page) }
+            if page == e.shown(b) { e.fresh = true }
+        }
+        .Cursor { page, cursor } => {
+            if page == e.shown(b) && e.at(e.front) is .Some(i) {
+                e.guests[i].pointer = pointer_of(cursor)
+                e.say_hover(i)
+            }
+        }
+        .Found { page, count, .. } => if page == e.shown(b) { e.say("found ${e.front} $count") }
+        .Copy(clip) => e.say("clip ${escape(clip.text)}")
+        .Popup(url) => e.say("open ${e.front} $url")
+        .Menu { page: from, menu, .. } => if from == e.shown(b) || e.front != 0 { e.offer(b, move menu) }
+        // Nothing was chosen: a page must not wait for ever.
+        .Pick { page: from, .. } => b.send(from, .Picked([]))
+        .Downloads => e.fetch(b)
+        .Quit => return false
+        _ => {}
+    }
+    true
+}
+
+/// Opens the other program's menu for what is under the mouse.
+fn Embed.offer(mut e: Embed, b: Browser, move m: page.Menu) needs { Machine } {
+    let i = e.at(e.front) ?? return
+    let t = b.tab(e.guests[i].tab) ?? return
+    let all: Vec<(str, str)> = []
+    if m.link != "" {
+        all.push(("open-link", "Open link in new tab"))
+        all.push(("copy-link", "Copy link"))
+        all.push(("save-link", "Save link"))
+    }
+    if m.image != "" {
+        all.push(("open-image", "Open image in new tab"))
+        all.push(("copy-image", "Copy image address"))
+        all.push(("save-image", "Save image"))
+    }
+    if m.editable && m.selected != "" { all.push(("cut", "Cut")) }
+    if m.selected != "" { all.push(("copy", "Copy")) }
+    if m.editable { all.push(("select-all", "Select all")) }
+    if all.is_empty() {
+        if b.tabs[t].at > 0 { all.push(("back", "Back")) }
+        if b.tabs[t].at + 1 < b.tabs[t].visits.len() { all.push(("forward", "Forward")) }
+        all.push(("reload", "Reload"))
+        all.push(("select-all", "Select all"))
+    }
+    if m.selected != "" && !m.editable { all.push(("search", "Search the web for this")) }
+    let (x, y) = ((m.x * e.dense).to_i64(), (m.y * e.dense).to_i64())
+    e.say("menu ${e.front} $x $y ${(260.0 * e.dense).to_i64()} ${all.len()}")
+    e.offers = []
+    for k in 0..all.len() {
+        let line = "item ${e.front} $k 1 0 ${all[k].1}"
+        e.say(line)
+        e.offers.push(all[k].0.clone())
+    }
+    e.say("menu-end ${e.front}")
+    e.spot = [m.link.clone(), m.image.clone(), m.selected.clone()]
+}
+
+/// Does what was chosen from the menu.
+fn Embed.choose(mut e: Embed, mut b: Browser, tab: u32, nth: i64) needs { Machine } {
+    let offers = std.mem.replace(mut e.offers, [])
+    let spot = std.mem.replace(mut e.spot, [])
+    if nth < 0 || nth.to_u64() >= offers.len() || spot.len() != 3 { return }
+    let (link, image, selected) = (spot[0].clone(), spot[1].clone(), spot[2].clone())
+    match offers[nth.to_u64()] {
+        "open-link" => e.say("open ${e.front} $link")
+        "open-image" => e.say("open ${e.front} $image")
+        "copy-link" => e.say("clip ${escape(link)}")
+        "copy-image" => e.say("clip ${escape(image)}")
+        "copy" => e.say("clip ${escape(selected)}")
+        "save-link" => b.save_address(tab, link)
+        "save-image" => b.save_address(tab, image)
+        "search" => e.say("search ${e.front} ${escape(selected)}")
+        "cut" => {
+            e.press(mut b, 120, page.CONTROL, true)
+            e.press(mut b, 120, page.CONTROL, false)
+        }
+        "select-all" => {
+            e.press(mut b, 97, page.CONTROL, true)
+            e.press(mut b, 97, page.CONTROL, false)
+        }
+        "back" => b.go(tab, -1)
+        "forward" => b.go(tab, 1)
+        "reload" => b.reload(tab)
+        _ => {}
+    }
+}
+
+/// Tells how the downloads are.
+fn Embed.fetch(mut e: Embed, b: Browser) {
+    for d in b.downloads {
+        if e.ended.contains(d.id) || d.path == "" && d.error == "" { continue }
+        if !e.begun.contains(d.id) {
+            e.begun.push(d.id)
+            let line = "dl ${d.id} start ${d.path}"
+            e.say(line)
+        }
+        if d.is_running() {
+            e.say("dl ${d.id} got ${d.got} ${d.size ?? 0}")
+            continue
+        }
+        e.ended.push(d.id)
+        let end = if d.error == "" { "done ${d.got}" } else if d.error == STOPPED { "fail Stopped." } else { "fail ${d.error}" }
+        e.say("dl ${d.id} $end")
+    }
+}
+
+/// The site of an address, as questions name it.
+priv fn host_in(url: str) -> str {
+    let parts = url.split("/")
+    if parts.len() > 2 && parts[2] != "" { parts[2].clone() } else { "-" }
+}
+
+fn Embed.at(e: Embed, name: u64) -> Option<u64> { e.guests.find_index({ g => g.name == name }) }
+
+/// The number of the page in front, or 0.
+fn Embed.shown(e: Embed, b: Browser) -> u32 {
+    let i = e.at(e.front) ?? return 0
+    let t = b.tab(e.guests[i].tab) ?? return 0
+    b.tabs[t].live
+}
+
+fn Embed.say_hover(mut e: Embed, i: u64) {
+    let line = "hover ${e.guests[i].name} ${e.guests[i].pointer} ${e.guests[i].link}"
+    e.say(line)
+}
+
+/// Tells what is different about the tabs.
+fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
+    for i in 0..e.guests.len() {
+        let t = b.tab(e.guests[i].tab) ?? continue
+        let name = e.guests[i].name
+        if b.tabs[t].url != e.guests[i].url && b.tabs[t].url != "about:blank" {
+            e.guests[i].url = b.tabs[t].url.clone()
+            let line = "url $name ${b.tabs[t].url}"
+            e.say(line)
+        }
+        if b.tabs[t].loading != e.guests[i].loading {
+            e.guests[i].loading = b.tabs[t].loading
+            if e.guests[i].loading {
+                e.say("start $name")
+                e.say("progress $name 30")
+            } else {
+                e.say("progress $name 100")
+                e.say("done $name")
+            }
+        }
+        if b.tabs[t].title != e.guests[i].title {
+            e.guests[i].title = b.tabs[t].title.clone()
+            let line = "title $name ${b.tabs[t].title}"
+            e.say(line)
+        }
+        let ways = (b.tabs[t].at > 0, b.tabs[t].at + 1 < b.tabs[t].visits.len())
+        if ways != e.guests[i].ways {
+            e.guests[i].ways = ways
+            e.say("history $name ${if ways.0 { "1" } else { "0" }} ${if ways.1 { "1" } else { "0" }}")
+        }
+        if b.tabs[t].link != e.guests[i].link {
+            e.guests[i].link = b.tabs[t].link.clone()
+            e.say_hover(i)
+        }
+        if b.tabs[t].dialog is .Some(d) {
+            if e.guests[i].asking == 0 {
+                e.asked += 1
+                e.guests[i].asking = e.asked
+                let kind = match d.kind { .Alert => "alert", .Confirm => "confirm", .Prompt => "prompt", .Leave => "leave" }
+                let (text, first) = (escape(d.message.replace("\t", " ")), escape(d.initial.replace("\t", " ")))
+                let line = "ask $name ${e.asked} $kind ${host_in(b.tabs[t].url)}\t$text\t$first"
+                e.say(line)
+            }
+        } else { e.guests[i].asking = 0 }
+        if !b.tabs[t].crashed.is_empty() && !e.guests[i].crashed {
+            e.guests[i].crashed = true
+            let line = "stopped $name crash ${b.tabs[t].url}"
+            e.say(line)
+        }
+    }
+    // Pages open tabs of their own. Those are the other program's to make.
+    let strays: Vec<(u32, str)> = []
+    for t in b.tabs { if !e.guests.any({ g => g.tab == t.id }) { strays.push((t.id, if t.goal != "" { t.goal.clone() } else { t.url.clone() })) } }
+    for (id, url) in move strays {
+        if url == "about:blank" { continue }
+        e.say("open ${e.front} $url")
+        b.close_tab(id)
+    }
+}
+
+/// Hands the picture of the page in front over, if there is a new one and the last was taken.
+fn Embed.show(mut e: Embed, mut b: Browser) needs { Machine } {
+    let number = e.shown(b)
+    // Whoever isn't in front needn't wait for anybody.
+    let others = [p for p in e.ahead if p != number]
+    for p in others { b.painted(p) }
+    if others.len() > 0 {
+        e.ahead.retain({ p => p == number })
+        e.pace()
+    }
+    if e.waits || !e.fresh || number == 0 || !b.has_picture(number) || !b.is_as_large(number) { return }
+    let i = b.page(number) ?? return
+    let (width, height) = b.pages[i].picture_size()
+    if width == 0 || height == 0 || width > MOST_ACROSS || height > MOST_HIGH { return }
+    let row = Vec.filled<u32>(width.to_u64(), 0)
+    let to = e.room + e.buffer * BUFFER
+    for y in 0..height {
+        let n = b.row(number, 0, y, mut row)
+        let _ = Paper.put(to + y.to_u64() * width.to_u64() * 4, row, n * 4)
+    }
+    e.say("frame ${e.front} ${e.buffer} $width $height")
+    e.buffer = 1 - e.buffer
+    e.waits = true
+    e.fresh = false
+}
+
+/// The next picture isn't wanted before the screen has room for it.
+fn Embed.pace(mut e: Embed) needs { std.sys.Clock } {
+    if e.beat_at == std.u64.MAX { e.beat_at = std.sys.Clock.now() + 16_000_000 }
+}
+
+/// Takes the lines that came.
+fn Embed.read(mut e: Embed, mut b: Browser) -> bool needs { Machine } {
+    let fd = std.os.from_raw(e.fd)
+    let n = std.sys.Fs.read_some(fd, mut e.unread) catch { _ => 0 }
+    let _ = std.os.into_raw(move fd)
+    if n == 0 || e.unread.len() > LONGEST_LINE { return false }
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..e.unread.len() {
+        if e.unread.byte(i) == '\n' {
+            lines.push(std.text.from_utf8_lossy(e.unread.view_of()[from..i]))
+            from = i + 1
+        }
+    }
+    if from > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(e.unread.view_of()[from..e.unread.len()])
+        e.unread = move rest
+    }
+    for l in lines { e.obey(mut b, l) }
+    true
+}
+
+/// The next word of a line, which is taken off it.
+priv fn word(mut line: str) -> str {
+    let at = line.find(" ") ?? line.len()
+    let w = line[..at].clone()
+    line = if at < line.len() { line[at + 1..].clone() } else { "" }
+    w
+}
+
+priv fn number(mut line: str) -> f32 { (std.num.parse_f64(word(mut line)) ?? 0.0).to_f32() }
+
+/// From the other program's bits to ours.
+priv fn mods_of(m: u32) -> u8 {
+    let out: u8 = 0
+    if m & 1 != 0 { out |= page.SHIFT }
+    if m & 4 != 0 { out |= page.CONTROL }
+    if m & 8 != 0 { out |= page.ALT }
+    out
+}
+
+priv fn pointer_of(c: css.Cursor) -> u32 {
+    match c {
+        .Pointer => 1
+        .Text | .VerticalText => 2
+        .EwResize | .ColResize | .EResize | .WResize => 3
+        .NsResize | .RowResize | .NResize | .SResize => 4
+        .None => 5
+        .Grab => 6
+        .Grabbing => 7
+        .Move | .AllScroll => 8
+        .NotAllowed | .NoDrop => 9
+        .Wait => 10
+        .Crosshair | .Cell => 11
+        .ZoomIn | .ZoomOut => 12
+        _ => 0
+    }
+}
+
+/// One line has room for one line: `\` and the letter for what breaks it.
+priv fn escape(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") }
+
+/// The other way round.
+priv fn unescape(text: str) -> str {
+    let out = ""
+    let parts = text.split("\\")
+    let k: u64 = 0
+    while k < parts.len() {
+        let part = parts[k].clone()
+        if k == 0 { out.push(part) }
+        else if part == "" {
+            // Two in a row stand for one, and what follows is as it is.
+            out.push("\\")
+            k += 1
+            if k < parts.len() { out.push(parts[k]) }
+        } else {
+            out.push(match part.byte(0) { 'n' => "\n", 'r' => "\r", 't' => "\t", _ => "" })
+            out.push(part[1..])
+        }
+        k += 1
+    }
+    out
+}
+
+/// `KeyboardEvent.key` of a symbol of X, and what it types.
+priv fn symbol_key(sym: u32) -> (str, str) {
+    match sym {
+        65289 => ("Tab", "")
+        65293 => ("Enter", "")
+        65307 => ("Escape", "")
+        65288 => ("Backspace", "")
+        65379 => ("Insert", "")
+        65535 => ("Delete", "")
+        65360 => ("Home", "")
+        65361 => ("ArrowLeft", "")
+        65362 => ("ArrowUp", "")
+        65363 => ("ArrowRight", "")
+        65364 => ("ArrowDown", "")
+        65365 => ("PageUp", "")
+        65366 => ("PageDown", "")
+        65367 => ("End", "")
+        _ => {
+            if sym >= 65470 && sym <= 65481 { return ("F${sym - 65469}", "") }
+            let c = std.text.Char.check(if sym >= 0x0100_0000 { sym - 0x0100_0000 } else { sym }) ?? return ("", "")
+            let typed = ""
+            typed.push_char(c)
+            (typed.clone(), typed)
+        }
+    }
+}
+
+/// Where a key is on most keyboards.
+priv fn code_of(key: str) -> str {
+    if key == " " { return "Space" }
+    if key.len() != 1 { return key.clone() }
+    let c = key.byte(0)
+    if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' { return "Key${std.text.ascii_upper_str(key.clone())}" }
+    if c >= '0' && c <= '9' { return "Digit$key" }
+    ""
+}
+
+fn Embed.press(mut e: Embed, mut b: Browser, sym: u32, mods: u8, down: bool) needs { Machine } {
+    let (key, text) = symbol_key(sym)
+    if key.is_empty() { return }
+    let types = if down && mods & (page.CONTROL | page.ALT) == 0 { text } else { "" }
+    let to = e.shown(b)
+    b.send(to, .Key(page.KeyPress { down, key: key.clone(), code: code_of(key), text: types, mods, repeat: down && e.held.contains(sym) }))
+    e.held.retain({ k => k != sym })
+    if down { e.held.push(sym) }
+}
+
+/// The number of a button there, from 1 on, as the web counts them, and its bit.
+priv fn host_button(n: f32) -> (u8, u8) { if n == 2.0 { (1, 4) } else if n == 3.0 { (2, 2) } else { (0, 1) } }
+
+fn Embed.point(mut e: Embed, mut b: Browser, kind: page.MouseKind, line: str) needs { Machine } {
+    let rest = line.clone()
+    let (x, y) = (number(mut rest) / e.dense, number(mut rest) / e.dense)
+    let mods = mods_of(number(mut rest).to_u32())
+    let (button, bit) = host_button(number(mut rest))
+    // Only a press says how many it makes.
+    if kind == .Down {
+        e.clicks = std.num.max(number(mut rest), 1.0).to_u8()
+        e.buttons |= bit
+    }
+    let clicks = e.clicks
+    if kind == .Up { e.buttons &= 0xFF ^ bit }
+    let to = e.shown(b)
+    b.send(to, .Mouse(page.Mouse { kind, x, y, button: if kind == .Move { 0 } else { button }, buttons: e.buttons, clicks: if kind == .Move { 0 } else { clicks }, mods }))
+}
+
+fn Embed.fit(mut e: Embed, mut b: Browser) needs { Machine } {
+    e.view.width = std.num.max(e.dots.0.to_f32() / e.dense, 1.0)
+    e.view.height = std.num.max(e.dots.1.to_f32() / e.dense, 1.0)
+    e.view.scale = e.dense
+    b.resize(e.view)
+    e.fresh = true
+}
+
+/// Does what a line says. What isn't known is left: the other program can do more than this one.
+fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
+    let rest = line.clone()
+    let what = word(mut rest)
+    match what {
+        "size" => {
+            e.dots = (number(mut rest).clamp(1.0, MOST_ACROSS.to_f32()).to_u32(), number(mut rest).clamp(1.0, MOST_HIGH.to_f32()).to_u32())
+            return e.fit(mut b)
+        }
+        "dense" => {
+            e.dense = number(mut rest).clamp(1.0, 4.0).ceil()
+            return e.fit(mut b)
+        }
+        "dark" => {
+            e.view.dark = rest == "1"
+            return e.fit(mut b)
+        }
+        "ack" => {
+            if rest != "0" { return }
+            e.waits = false
+            for p in std.mem.replace(mut e.ahead, []) { b.painted(p) }
+            return e.pace()
+        }
+        "answer" => {
+            let parts = rest.split("\t")
+            if parts.len() < 2 { return }
+            let i = e.guests.find_index({ g => g.asking != 0 && "${g.asking}" == parts[0] }) ?? return
+            e.guests[i].asking = 0
+            let said: Option<str> = if parts[1] != "yes" { .None } else if parts.len() > 2 { .Some(unescape(parts[2])) } else { .Some("") }
+            return b.answer(e.guests[i].tab, said)
+        }
+        _ => {}
+    }
+    let name = std.num.parse_u64(word(mut rest)) ?? return
+    if what == "load" {
+        if e.at(name) is .Some(i) { return b.visit(e.guests[i].tab, rest) }
+        let tab = b.open_tab(rest, false)
+        if tab != 0 { e.guests.push(HostTab { name, tab, ways: (false, false) }) }
+        return
+    }
+    let i = e.at(name) ?? return
+    let tab = e.guests[i].tab
+    match what {
+        "show" => {
+            e.front = name
+            e.buttons = 0
+            e.held = []
+            b.select(tab)
+            b.send(e.shown(b), .Focused(true))
+            e.fresh = true
+        }
+        "close" => {
+            e.guests.retain({ g => g.name != name })
+            if e.front == name { e.front = 0 }
+            b.close_tab(tab)
+        }
+        "back" => b.go(tab, -1)
+        "forward" => b.go(tab, 1)
+        "reload" => {
+            e.guests[i].crashed = false
+            b.reload(tab)
+        }
+        "stop" => b.stop(tab)
+        "focus" => {
+            e.held = []
+            b.send(e.shown(b), .Focused(rest == "1"))
+        }
+        "move" => e.point(mut b, .Move, rest)
+        "down" => e.point(mut b, .Down, rest)
+        "up" => e.point(mut b, .Up, rest)
+        "wheel" => {
+            let (x, y) = (number(mut rest) / e.dense, number(mut rest) / e.dense)
+            let (dx, dy) = (number(mut rest) / 1000.0 * NOTCH_GOES, number(mut rest) / 1000.0 * NOTCH_GOES)
+            let mods = mods_of(number(mut rest).to_u32())
+            let notched = number(mut rest) == 1.0
+            b.send(e.shown(b), .Wheel { x, y, dx, dy, mods: if notched { mods | page.NOTCH } else { mods } })
+        }
+        "key" => {
+            let sym = number(mut rest).to_u32()
+            e.press(mut b, sym, mods_of(number(mut rest).to_u32()), true)
+        }
+        "key-up" => {
+            let sym = number(mut rest).to_u32()
+            e.press(mut b, sym, mods_of(number(mut rest).to_u32()), false)
+        }
+        "text" => for c in rest.chars() {
+            let typed = ""
+            typed.push_char(c)
+            let to = e.shown(b)
+            for down in [true, false] {
+                b.send(to, .Key(page.KeyPress { down, key: typed.clone(), code: code_of(typed), text: if down { typed.clone() } else { "" }, mods: 0, repeat: false }))
+            }
+        }
+        "paste" => b.send(e.shown(b), .Paste(page.Clip { text: unescape(rest) }))
+        "option" => e.choose(mut b, tab, rest.parse_i64() ?? -1)
+        "find" => b.find(tab, rest, false)
+        "find-next" => b.find(tab, "", false)
+        "find-prev" => b.find(tab, "", true)
+        "zoom" => b.zoom(tab, number(mut rest))
+        _ => {}
+    }
+}
