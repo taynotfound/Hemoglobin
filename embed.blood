@@ -34,6 +34,8 @@ struct HostTab {
 
 /// The other program knows by its size whose a number is.
 const FIRST_NUMBER: u32 = 500_000_000
+/// Tabs that pages opened are counted from here, above those of its other engines.
+const FIRST_MADE: u64 = 2_000_000_000
 
 struct Embed {
     fd: i32
@@ -67,6 +69,8 @@ struct Embed {
     zoom: f32 = 1.0
     /// The other program needs us no longer.
     leaves: bool = false
+    /// The number of the last tab that a page opened.
+    made: u64 = 0
     /// What the menu that is open offers, and what it is about.
     offers: Vec<str> = []
     spot: Vec<str> = []
@@ -104,7 +108,7 @@ fn embed(folder: str) -> u8 needs { Machine, std.sys.Unix, std.tasks.Tasks } {
     std.sys.Fs.close(std.os.from_raw(raw)) ?? ()
     if room == std.u64.MAX { return 1 }
     let e = Embed { fd: line, unread: std.bytes.Bytes.new(), room, beat_at: std.u64.MAX, peek_at: std.u64.MAX, folder: folder.clone(), dots: (1100, 700), view: page.View { width: 1100.0, height: 700.0, scale: 1.0, ..DEFAULT_VIEW } }
-    let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, keeps_past: false, profile: "platelet" }
+    let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, keeps_past: false, profile: profile_name() }
     let r = try with_browser(move options, { mut b =>
         e.say("ready")
         loop {
@@ -333,9 +337,24 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
     let strays: Vec<(u32, str)> = []
     for t in b.tabs { if !e.guests.any({ g => g.tab == t.id }) { strays.push((t.id, if t.goal != "" { t.goal.clone() } else { t.url.clone() })) } }
     for (id, url) in move strays {
+        let t = b.tab(id) ?? continue
+        // A sign-in window reports back to the page that opened it, so that one goes on here and stays tied to it.
+        if b.tabs[t].opener.is_some() {
+            if e.made == 0 { e.made = FIRST_MADE + (std.sys.Clock.now() / 1_000_000_000 % 100_000) * 1000 }
+            e.made += 1
+            e.guests.push(HostTab { name: e.made, tab: id, ways: (false, false) })
+            e.say("popup ${e.front} ${e.made} ${if url == "" { "about:blank" } else { url }}")
+            continue
+        }
         if url == "about:blank" { continue }
-        e.say("open ${e.front} $url")
+        e.say("${if b.active == id { "open" } else { "open-behind" }} ${e.front} $url")
         b.close_tab(id)
+    }
+    // Such a window closes itself when it is done.
+    for name in [g.name for g in e.guests if b.tab(g.tab) is .None] {
+        e.guests.retain({ g => g.name != name })
+        if e.front == name { e.front = 0 }
+        e.say("ext-close $name")
     }
 }
 
@@ -399,6 +418,63 @@ priv fn word(mut line: str) -> str {
     let w = line[..at].clone()
     line = if at < line.len() { line[at + 1..].clone() } else { "" }
     w
+}
+
+/// Every profile of the other program has one here as well.
+priv fn profile_name() -> str needs { std.sys.Env } {
+    let own = std.sys.Env.var("PLATELET_PROFILE") ?? ""
+    if own == "" { "platelet" } else { "platelet-$own" }
+}
+
+/// The cookies of a site, or of all with "", a line for each: domain, path, name, value, end, safe, closed, same site.
+fn Embed.hand_over(mut e: Embed, b: Browser, address: str) needs { Machine } {
+    let owner = if (try url.parse(address, .None)) is .Ok(u) { net.registered(u.host ?? "") } else { return e.say("cookies 0 ") }
+    let lines: Vec<str> = []
+    for c in b.net.cookies() {
+        if net.registered(c.domain) != owner || [c.name.clone(), c.value.clone(), c.path.clone()].any({ x => x.contains("\t") || x.contains("\n") }) { continue }
+        let same = match c.same_site { .None => "0", .Lax => "1", .Strict => "2" }
+        let dot = if c.host_only { "" } else { "." }
+        lines.push("$dot${c.domain}\t${c.path}\t${c.name}\t${c.value}\t${c.expires ?? 0}\t${if c.secure { "1" } else { "0" }}\t${if c.http_only { "1" } else { "0" }}\t$same")
+    }
+    let all = ""
+    for l in lines { if all != "" { all.push("\n") }; all.push(l) }
+    e.say("cookies 0 ${escape(all)}")
+}
+
+/// What the pages of an address keep, as some have their sign-in there: the origin, then keys and values with tabs between.
+fn Embed.hand_shelf(mut e: Embed, mut b: Browser, address: str) needs { Machine } {
+    let start = (address.find("://") ?? return) + 3
+    let rest = address[start..].clone()
+    let end = rest.find("/") ?? rest.find("?") ?? rest.find("#") ?? rest.len()
+    let origin = address[0..start + end].clone()
+    let line = "shelf 0 $origin"
+    let kept = b.profile.storage(origin)
+    if kept.len() == 0 { return }
+    for (k, v) in kept { line.push("\t${escape(k)}\t${escape(v)}") }
+    if line.len() < 4_000_000 { e.say(line) }
+}
+
+/// Takes such lines. A site that has cookies here keeps its own, unless these are to replace them.
+fn take_over(mut b: Browser, text: str, replaces: bool) needs { Machine } {
+    let had = std.Map.new<str, bool>()
+    for c in b.net.cookies() { had.insert(net.registered(c.domain), true) }
+    for line in text.split("\n") {
+        let p = line.split("\t")
+        if p.len() < 8 { continue }
+        let below = p[0].starts_with(".")
+        let domain = if below { p[0][1..].clone() } else { p[0].clone() }
+        let owner = net.registered(domain)
+        if had.get_cloned(owner) is .Some(true) {
+            if !replaces { continue }
+            b.net.clear_cookies(owner)
+            had.insert(owner.clone(), false)
+        }
+        let end = std.num.parse_i64(p[4]) ?? 0
+        let _ = b.net.set_cookie(net.Cookie {
+            name: p[2].clone(), value: p[3].clone(), domain, host_only: !below, path: p[1].clone(), secure: p[5] == "1", http_only: p[6] == "1",
+            same_site: if p[7] == "0" { .None } else if p[7] == "2" { .Strict } else { .Lax }, expires: if end == 0 { .None } else { .Some(end) },
+        })
+    }
 }
 
 priv fn number_of(text: str) -> u32 { (std.num.parse_u64(text) ?? 0).to_u32() }
@@ -569,6 +645,23 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             return
         }
         "clear-data" => return b.forget_data(.All)
+        "move-cookies" | "move-all" => {
+            let _ = word(mut rest)
+            if what == "move-all" { e.hand_shelf(mut b, rest) }
+            return e.hand_over(b, rest)
+        }
+        "shelf" => {
+            let _ = word(mut rest)
+            let p = rest.split("\t")
+            if p.len() < 3 { return }
+            let _ = b.profile.store(p[0], .None, .None)
+            for i in 0..(p.len() - 1) / 2 { let _ = b.profile.store(p[0], .Some(unescape(p[i * 2 + 1])), .Some(unescape(p[i * 2 + 2]))) }
+            return
+        }
+        "cookies" | "cookies-over" => {
+            let _ = word(mut rest)
+            return take_over(mut b, unescape(rest), what == "cookies-over")
+        }
         "forget-site" => {
             for start in ["https://", "http://", "https://www.", "http://www."] { b.forget_data(.Of("$start$rest")) }
             return

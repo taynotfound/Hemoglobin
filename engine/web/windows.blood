@@ -111,7 +111,7 @@ fn window_object(mut p: page.Page, id: u32) -> js.Value {
 }
 
 /// `window.open(address, target, features)`
-priv fn open_window(mut p: page.Page, a: js.Args) -> js.Value fails { js.Throw } {
+fn open_window(mut p: page.Page, a: js.Args) -> js.Value fails { js.Throw } {
     let text = if p.vm.arg(a, 0).is_undefined() { "" } else { text_arg(mut p, a, 0)? }
     let target = if p.vm.arg(a, 1).is_undefined() { "" } else { text_arg(mut p, a, 1)? }
     let features = window_features(if p.vm.arg(a, 2).is_nullish() { "" } else { text_arg(mut p, a, 2)? })

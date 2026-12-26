@@ -277,6 +277,8 @@ priv fn document_do(mut p: page.Page, x: DocumentDo, n: dom.NodeId, a: js.Args) 
             js.UNDEFINED
         }
         .Open => {
+            // With three it is `window.open` by another name.
+            if a.len >= 3 { return open_window(mut p, a)? }
             need_html(mut p, n, "open")?
             if n == dom.DOCUMENT { p.reopen() } else { open_apart(mut p, n) }
             wrap(mut p, n)

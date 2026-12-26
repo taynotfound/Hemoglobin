@@ -53,7 +53,7 @@ fn is_suffix(domain: str) -> bool {
 
 /// The part of `host` that somebody registered: `b.co.uk` of `a.b.co.uk`. What is below it belongs
 /// together. Addresses are their own.
-fn registered(host: str) -> str {
+pub fn registered(host: str) -> str {
     let found = if host.ends_with(".") { host[..host.len() - 1].clone() } else { host.clone() }
     if http.parse_ip(bare_host(found)).is_some() || is_suffix(found) { return found }
     loop {
