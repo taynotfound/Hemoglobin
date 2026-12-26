@@ -16,6 +16,8 @@ pub struct Profile {
     places: Vec<Place> = []
     places_changed: bool = false
     trails: Vec<Trail> = []
+    /// `Options.keeps_past`.
+    keeps_past: bool = true
     /// The lines of `bookmarks`.
     stars: Vec<str> = []
     /// Where searches go, with `%s` for the words.
@@ -157,7 +159,7 @@ fn Profile.store(mut p: Profile, origin: str, key: Option<str>, value: Option<st
 
 /// Somebody went to an address, or its title is known now.
 fn Profile.visited(mut p: Profile, address: str, title: str) needs { std.sys.Clock } {
-    if p.folder == "" || !(address.starts_with("http:") || address.starts_with("https:") || address.starts_with("file:")) || address.len() > 4000 { return }
+    if !p.keeps_past || p.folder == "" || !(address.starts_with("http:") || address.starts_with("https:") || address.starts_with("file:")) || address.len() > 4000 { return }
     let now = wall_seconds()
     p.places_changed = true
     if p.places.find_index({ x => x.url == address }) is .Some(i) {
@@ -242,7 +244,7 @@ fn Profile.save(mut p: Profile) needs { std.sys.Fs, std.os.Libc } {
     p.failed = if r is .Err(e) { e.kind.message() } else { "" }
     // The rest stays as it is until there is room again.
     if p.failed != "" { return }
-    if p.places_changed {
+    if p.places_changed && p.keeps_past {
         std.sys.Fs.write_atomic("${p.folder}/history", pack(Places { list: p.places.clone() })) ?? ()
         std.sys.Fs.write_atomic("${p.folder}/trails", pack(Trails { list: p.trails.clone() })) ?? ()
     }

@@ -23,6 +23,8 @@ pub struct Options {
     pub profile: str = ""
     /// A private window shows the bookmarks and settings of this profile, but keeps nothing there.
     pub private_of: str = ""
+    /// Whether to write down where the user was. Another program that shows our pages does that itself.
+    pub keeps_past: bool = true
     /// Folders of plugins besides the user's own.
     pub plugins: Vec<str> = []
     /// A socket for commands from outside, or -1. This closes it.
@@ -36,6 +38,8 @@ pub struct Options {
 pub struct Browser {
     /// For a program that shows our pages: `embed`.
     blocking: Blocking = Blocking { }
+    /// What `run` does now is nothing that the user did.
+    is_slipping: bool = false
     /// In the order of the tab strip.
     pub tabs: Vec<Tab>
     /// The number of the tab that shows; 0 without any.
@@ -468,6 +472,7 @@ pub fn with_browser(move options: Options, body: (mut Browser) -> ())
             let bell = waker.share()
             let network = net.Net.new(move waker, USER_AGENT, languages)
             let profile = Profile.open(options.profile, options.private_of)
+            profile.keeps_past = options.keeps_past
             network.load_cookies(profile.cookies) ?? ()
             network.use_proxies(net.Proxies.here())
             if std.sys.Env.var("SSL_CERT_FILE") is .Some(path) { network.trust_file(std.sys.Fs.read_text(path) ?? "") }

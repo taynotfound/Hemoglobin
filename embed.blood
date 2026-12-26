@@ -63,6 +63,19 @@ struct Embed {
     /// What the menu that is open offers, and what it is about.
     offers: Vec<str> = []
     spot: Vec<str> = []
+    /// Where both programs meet.
+    folder: str
+    /// The vault of the user is open, and what finds the fields for its logins.
+    vault: bool = false
+    key_script: str = ""
+    /// When to ask a page for what that found, the question under way, and the tab it went to.
+    peek_at: u64
+    heard: u32 = 0
+    heard_from: u64 = 0
+    /// The page that waits for files, how many times that happened, and when to look for them.
+    picker: u32 = 0
+    picks: u32 = 0
+    pick_at: u64 = 0
     /// Downloads whose start was told, and those whose end was.
     begun: Vec<u32> = []
     ended: Vec<u32> = []
@@ -83,25 +96,29 @@ fn embed(folder: str) -> u8 needs { Machine, std.sys.Unix, std.tasks.Tasks } {
     let room = Paper.mmap(0, BUFFER * 2, read_and_write, shared, raw, 0)
     std.sys.Fs.close(std.os.from_raw(raw)) ?? ()
     if room == std.u64.MAX { return 1 }
-    let e = Embed { fd: line, unread: std.bytes.Bytes.new(), room, beat_at: std.u64.MAX, dots: (1100, 700), view: page.View { width: 1100.0, height: 700.0, scale: 1.0, ..DEFAULT_VIEW } }
-    let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, profile: "platelet" }
+    let e = Embed { fd: line, unread: std.bytes.Bytes.new(), room, beat_at: std.u64.MAX, peek_at: std.u64.MAX, folder: folder.clone(), dots: (1100, 700), view: page.View { width: 1100.0, height: 700.0, scale: 1.0, ..DEFAULT_VIEW } }
+    let options = Options { program: OWN_PROGRAM, view: e.view, window: true, only_opens: true, keeps_past: false, profile: "platelet" }
     let r = try with_browser(move options, { mut b =>
         e.say("version $VERSION")
         e.say("ready")
         loop {
-            let news = b.wait([Watch { fd: e.fd, write: !e.unsaid.is_empty() }], if e.beat_at == std.u64.MAX { .None } else { .Some(e.beat_at) })
+            let news = b.wait([Watch { fd: e.fd, write: !e.unsaid.is_empty() }], if e.next() == std.u64.MAX { .None } else { .Some(e.next()) })
             for n in move news { if !e.hear(mut b, move n) { return } }
             let now = std.sys.Clock.now()
             if now >= e.beat_at {
                 e.beat_at = std.u64.MAX
                 b.beat(now)
             }
+            e.peek(mut b)
             e.show(mut b)
             if !e.speak() { return }
         }
     })
     if r.is_ok() { 0 } else { 1 }
 }
+
+/// When something is due.
+fn Embed.next(e: Embed) -> u64 { std.num.min(std.num.min(e.beat_at, e.peek_at), if e.picker != 0 { e.pick_at } else { std.u64.MAX }) }
 
 fn Embed.say(mut e: Embed, line: str) { e.unsaid.push("${line.replace("\n", " ")}\n") }
 
@@ -135,8 +152,8 @@ fn Embed.hear(mut e: Embed, mut b: Browser, move n: News) -> bool needs { Machin
         .Copy(clip) => e.say("clip ${escape(clip.text)}")
         .Popup(url) => e.say("open ${e.front} $url")
         .Menu { page: from, menu, .. } => if from == e.shown(b) || e.front != 0 { e.offer(b, move menu) }
-        // Nothing was chosen: a page must not wait for ever.
-        .Pick { page: from, .. } => b.send(from, .Picked([]))
+        .Pick { page: from, many, .. } => e.pick(mut b, from, many)
+        .Answer(a) => e.told(a)
         .Downloads => e.fetch(b)
         .Quit => return false
         _ => {}
@@ -268,12 +285,17 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
             } else {
                 e.say("progress $name 100")
                 e.say("done $name")
+                e.ask_soon(1_000_000_000)
             }
         }
         if b.tabs[t].title != e.guests[i].title {
             e.guests[i].title = b.tabs[t].title.clone()
             let line = "title $name ${b.tabs[t].title}"
             e.say(line)
+        }
+        if b.tabs[t].icon.len() != e.guests[i].icon {
+            e.guests[i].icon = b.tabs[t].icon.len()
+            if small_icon(b.tabs[t].icon) is .Some(data) { e.say("icon $name $data") }
         }
         let ways = (b.tabs[t].at > 0, b.tabs[t].at + 1 < b.tabs[t].visits.len())
         if ways != e.guests[i].ways {
@@ -487,7 +509,10 @@ fn Embed.point(mut e: Embed, mut b: Browser, kind: page.MouseKind, line: str) ne
         e.buttons |= bit
     }
     let clicks = e.clicks
-    if kind == .Up { e.buttons &= 0xFF ^ bit }
+    if kind == .Up {
+        e.buttons &= 0xFF ^ bit
+        e.ask_soon(120_000_000)
+    }
     let to = e.shown(b)
     b.send(to, .Mouse(page.Mouse { kind, x, y, button: if kind == .Move { 0 } else { button }, buttons: e.buttons, clicks: if kind == .Move { 0 } else { clicks }, mods }))
 }
@@ -515,7 +540,8 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         }
         "dark" => {
             e.view.dark = rest == "1"
-            return e.fit(mut b)
+            e.fit(mut b)
+            return e.dress(mut b)
         }
         "block" => {
             b.blocking.on = rest == "1"
@@ -524,6 +550,18 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         "tracker-hosts" => {
             b.blocking.hosts = if rest == "" { "" } else { std.sys.Fs.read_text(rest) ?? "" }
             return
+        }
+        "light-sites" => {
+            b.blocking.light = [w.clone() for w in rest.split(" ") if w != ""]
+            return
+        }
+        "vault-open" => {
+            e.vault = rest == "1"
+            return e.dress(mut b)
+        }
+        "typed-script" => {
+            e.key_script = std.sys.Fs.read_text(rest) ?? ""
+            return e.dress(mut b)
         }
         "ads-script" => {
             b.blocking.tube = std.sys.Fs.read_text(rest) ?? ""
@@ -607,6 +645,14 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             let to = e.shown(b)
             for down in [true, false] {
                 b.send(to, .Key(page.KeyPress { down, key: typed.clone(), code: code_of(typed), text: if down { typed.clone() } else { "" }, mods: 0, repeat: false }))
+            }
+        }
+        "fill" => e.fill(mut b, tab, rest)
+        "login-key" => {
+            let host = word(mut rest)
+            let t = b.tab(tab) ?? return
+            if e.vault && host_at(b.tabs[t].url) == host {
+                let _ = e.slip(mut b, tab, if rest == "1" { "globalThis.plateletKey?.(true)" } else { "globalThis.plateletKey?.(false)" })
             }
         }
         "paste" => b.send(e.shown(b), .Paste(page.Clip { text: unescape(rest) }))

@@ -785,7 +785,7 @@ priv fn Browser.ask(mut b: Browser, id: u32, number: u32, move command: page.Com
     if is_joined && command is .Eval { .. } | .Html { .. } && !b.is_at_home(number) { return b.finish(id, b.runs[r].tab, "That frame is of another website: you can see and use what shows of it, but nothing else.", [], true) }
     b.runs[r].asked.push(number)
     // What an agent does in its own browser counts as much as what a person does.
-    if !is_joined && !(command is .Snapshot { .. } | .Text { .. } | .Html { .. } | .Screenshot { .. } | .Pdf { .. } | .Wait { .. } | .Profile | .Audit) { b.pages[i].touched = std.sys.Clock.now() }
+    if !is_joined && !b.is_slipping && !(command is .Snapshot { .. } | .Text { .. } | .Html { .. } | .Screenshot { .. } | .Pdf { .. } | .Wait { .. } | .Profile | .Audit) { b.pages[i].touched = std.sys.Clock.now() }
     b.pages[i].deeds = deeds_in(command)
     b.pages[i].send(.Do { id, command })
 }

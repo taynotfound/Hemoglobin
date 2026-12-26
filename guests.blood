@@ -1,0 +1,154 @@
+/// What `embed` does in pages besides showing them: login keys, a dark look for light pages, files for uploads, icons.
+namespace hemo
+
+/// Runs before the login script of the other program, which speaks through `webkit`. What that says waits in a list until
+/// `HEARD` asks. Only questions are kept: no name and no password that somebody typed.
+const KEY_HEAD: str = "(()=>{if(self!==top||globalThis.plateletHeard)return;const said=[];const webkit={messageHandlers:{typed:{postMessage:x=>{x=String(x);if(x[0]==='?'&&said.length<20)said.push(x)}}}};Object.defineProperty(globalThis,'plateletHeard',{value:()=>said.splice(0).join('\\n')});\n"
+const KEY_TAIL: str = "\n})();"
+const HEARD: str = "'<<P'+(globalThis.plateletHeard?.()??'')+'P>>'"
+
+/// Turns a light page dark by its colours, and pictures back. Pages that are dark by themselves stay as they are.
+const DIM: str = "(()=>{if(self!==top)return;const id='platelet-dim';const light=e=>{const m=e&&getComputedStyle(e).backgroundColor.match(/[\\d.]+/g);return !m||m.length>3&&+m[3]===0?null:m[0]*.3+m[1]*.59+m[2]*.11>140};globalThis.plateletDim=on=>{const s=document.getElementById(id);if(!on){s?.remove();return}if(s||!document.body)return;const l=light(document.body)??light(document.documentElement);if(l===false||l===null&&/dark/.test(getComputedStyle(document.documentElement).colorScheme))return;const n=document.createElement('style');n.id=id;n.textContent='html{filter:invert(.91) hue-rotate(180deg)!important;background-color:#fff!important}img,video,canvas,iframe,embed,object{filter:invert(1) hue-rotate(180deg)!important}';(document.head??document.documentElement).append(n)};const go=()=>globalThis.plateletDim(true);if(document.body)go();else document.addEventListener('DOMContentLoaded',go)})();"
+
+/// Boxes that hold nothing but advertisements, and stay empty without them.
+const HOLES: str = "(()=>{const s=document.createElement('style');s.textContent='ins.adsbygoogle,[id^=\"div-gpt-ad\"],[id^=\"google_ads_\"],[data-ad-slot],[data-google-query-id],.ad-slot,.ad-slot-container,.top-banner-ad-container,.advertisement,.ad-banner,.ad-container{display:none!important}';const put=()=>(document.head??document.documentElement)?.append(s);if(document.documentElement)put();else document.addEventListener('DOMContentLoaded',put)})();"
+
+/// Puts a login into the form of a page.
+const FILL: str = "((user,pass)=>{const seen=e=>e&&e.offsetParent!==null&&!e.disabled&&!e.readOnly;const put=(e,t)=>{e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,t);e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}))};const all=[...document.querySelectorAll('input')].filter(seen);const p=all.find(e=>e.type==='password');const names=all.filter(e=>['text','email','tel',''].includes(e.type));let u=names.find(e=>/user|email|login/i.test(e.autocomplete+e.name+e.id));if(p){const before=all.slice(0,all.indexOf(p)).filter(e=>names.includes(e));u=before.pop()||u}if(u&&user)put(u,user);if(p&&pass)put(p,pass);return 0})"
+
+/// Asks the desktop for files. The list is there all at once, so nobody reads half of it.
+const PICKER: str = "if [ \"$$2\" = 1 ]; then k=--multiple; z=--multiple; else k=; z=; fi; case \"$$XDG_CURRENT_DESKTOP\" in *KDE*) first=kdialog;; *) first=zenity;; esac; command -v $$first >/dev/null || { [ $$first = zenity ] && first=kdialog || first=zenity; }; if [ $$first = kdialog ]; then kdialog $$k --separate-output --getopenfilename \"$$HOME\" >\"$$1.part\"; else zenity --file-selection $$z --separator='\n' >\"$$1.part\"; fi; mv \"$$1.part\" \"$$1\""
+
+/// Runs a script in the page of a tab without that counting as something the user did there.
+fn Embed.slip(mut e: Embed, mut b: Browser, tab: u32, script: str) -> u32 needs { Machine } {
+    b.is_slipping = true
+    let id = b.run("eval", "{\"tab\":$tab,\"script\":${quoted(script)}}")
+    b.is_slipping = false
+    id
+}
+
+/// Asks the page in front what its login script has to say, a little later.
+fn Embed.ask_soon(mut e: Embed, wait: u64) needs { std.sys.Clock } {
+    if e.vault { e.peek_at = std.num.min(e.peek_at, std.sys.Clock.now() + wait) }
+}
+
+/// What is due by now.
+fn Embed.peek(mut e: Embed, mut b: Browser) needs { Machine } {
+    let now = std.sys.Clock.now()
+    if e.picker != 0 && now >= e.pick_at {
+        e.pick_at = now + 200_000_000
+        e.collect(mut b)
+    }
+    if now < e.peek_at { return }
+    e.peek_at = std.u64.MAX
+    let i = e.at(e.front) ?? return
+    if !e.vault || b.tab(e.guests[i].tab).is_none() { return }
+    e.heard_from = e.front
+    e.heard = e.slip(mut b, e.guests[i].tab, HEARD)
+}
+
+/// The answer of a page to `HEARD`.
+fn Embed.told(mut e: Embed, a: Answer) {
+    if a.id != e.heard || a.failed { return }
+    e.heard = 0
+    let from = (a.text.find("<<P") ?? return) + 3
+    let to = a.text.find("P>>") ?? return
+    if to < from { return }
+    // A page could put words in here. The worst they do is to open the list of logins, which the user chooses from.
+    let raw = a.text[from..to].clone()
+    let said = raw.replace("\\n", "\n")
+    for line in said.split("\n") {
+        if line == "?field" { e.say("typed ${e.heard_from} ?field") }
+        if line.starts_with("?key ") {
+            let rest = line[5..].clone()
+            let at: Vec<i64> = []
+            for _ in 0..4 { at.push((number(mut rest) * e.dense).to_i64()) }
+            e.say("typed ${e.heard_from} ?key ${at[0]} ${at[1]} ${at[2]} ${at[3]}")
+        }
+    }
+}
+
+/// Scripts of a tab may have to change without a new page.
+fn Embed.dress(mut e: Embed, mut b: Browser) needs { Machine } {
+    b.blocking.key = if e.vault && e.key_script != "" { "$KEY_HEAD${e.key_script}$KEY_TAIL" } else { "" }
+    b.blocking.dims = e.view.dark
+    let tabs = [(g.tab, g.url.clone()) for g in e.guests]
+    for (tab, address) in move tabs {
+        if !address.starts_with("http") { continue }
+        if b.blocking.key != "" {
+            let script = b.blocking.key.clone()
+            let _ = e.slip(mut b, tab, script)
+        }
+        let dims = b.blocking.dims && !b.blocking.is_light(address)
+        let _ = e.slip(mut b, tab, if dims { DIM } else { "globalThis.plateletDim?.(false)" })
+    }
+    e.ask_soon(1_000_000_000)
+}
+
+/// Fills in a login, if the page is still at the host that it is for.
+fn Embed.fill(mut e: Embed, mut b: Browser, tab: u32, rest: str) needs { Machine } {
+    let t = b.tab(tab) ?? return
+    let parts = rest.split("\t")
+    if parts.len() != 3 || !b.tabs[t].url.starts_with("https://") || b.tabs[t].loading || host_at(b.tabs[t].url) != parts[0] {
+        return e.say("log fill refused: the page changed or is not https")
+    }
+    let _ = e.slip(mut b, tab, "$FILL(${quoted(unescape(parts[1]))},${quoted(unescape(parts[2]))})")
+}
+
+/// Lets the user choose files for a page.
+fn Embed.pick(mut e: Embed, mut b: Browser, asker: u32, many: bool) needs { Machine } {
+    if e.picker != 0 { return b.send(asker, .Picked([])) }
+    e.picks += 1
+    e.picker = asker
+    e.pick_at = std.sys.Clock.now() + 200_000_000
+    Start { script: PICKER, words: ["${e.folder}/pick-${e.picks}", if many { "1" } else { "0" }] }.go("")
+}
+
+/// Hands over the files once they are chosen.
+fn Embed.collect(mut e: Embed, mut b: Browser) needs { Machine } {
+    let list = "${e.folder}/pick-${e.picks}"
+    if !(std.sys.Fs.exists(list) catch { _ => false }) { return }
+    let text = std.sys.Fs.read_text(list) ?? ""
+    std.sys.Fs.remove(list) ?? ()
+    let paths = [p.clone() for p in text.split("\n") if p.starts_with("/")]
+    let files = read_uploads(paths) catch {
+        Wrong { why } => {
+            e.say("log $why")
+            []
+        }
+    }
+    b.send(e.picker, .Picked(files))
+    e.picker = 0
+}
+
+/// The icon of a site as the other program wants it: 32 by 32, red, green, blue and alpha.
+fn small_icon(data: [u8]) -> Option<str> {
+    let x = paint.read_image(data)?
+    if x.w == 0 || x.h == 0 || x.w > 1024 || x.h > 1024 { return .None }
+    let (w, h) = (x.w.to_u64(), x.h.to_u64())
+    if x.pixels.len() < w * h * 4 { return .None }
+    let most = std.num.max(w, h)
+    let (wide, high) = (std.num.max(w * 32 / most, 1), std.num.max(h * 32 / most, 1))
+    let (left, top) = ((32 - wide) / 2, (32 - high) / 2)
+    let out = Vec.filled<u8>(4096, 0)
+    for y in 0..high {
+        for z in 0..wide {
+            let (x0, y0) = (z * w / wide, y * h / high)
+            let (x1, y1) = (std.num.max((z + 1) * w / wide, x0 + 1), std.num.max((y + 1) * h / high, y0 + 1))
+            let sum: [u64; 4] = [0; 4]
+            for v in y0..y1 {
+                for u in x0..x1 {
+                    let at = (v * w + u) * 4
+                    let a = x.pixels[at + 3].to_u64()
+                    for c in 0..3 { sum[c] += x.pixels[at + c].to_u64() * a }
+                    sum[3] += a
+                }
+            }
+            let to = ((y + top) * 32 + z + left) * 4
+            if sum[3] == 0 { continue }
+            for c in 0..3 { out[to + c] = (sum[c] / sum[3]).to_u8() }
+            out[to + 3] = (sum[3] / ((x1 - x0) * (y1 - y0))).to_u8()
+        }
+    }
+    .Some(std.enc.base64_str(out, .Standard))
+}

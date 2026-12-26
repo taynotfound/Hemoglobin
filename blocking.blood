@@ -9,6 +9,11 @@ pub struct Blocking {
     free: Vec<str> = []
     /// What runs first in every page of YouTube.
     tube: str = ""
+    /// What finds the fields for logins, or nothing.
+    key: str = ""
+    /// Light pages get a dark look, but for these sites.
+    dims: bool = false
+    light: Vec<str> = []
     /// How many requests never left.
     kept_out: u64 = 0
 }
@@ -57,7 +62,17 @@ fn Blocking.keeps(k: Blocking, page: str, url: str) -> bool {
 /// Scripts for a page on top of those of the plugins.
 fn Blocking.scripts(k: Blocking, address: str) -> Vec<str> {
     let host = host_at(address)
-    if k.on && k.tube != "" && is_part(host, "youtube.com") && !k.free.any({ s => is_part(host, s) }) { [k.tube.clone()] } else { [] }
+    let all: Vec<str> = []
+    if k.on && !k.free.any({ s => is_part(host, s) }) { all.push(HOLES.clone()) }
+    if k.key != "" { all.push(k.key.clone()) }
+    if k.dims && !k.is_light(address) { all.push(DIM.clone()) }
+    if k.on && k.tube != "" && is_part(host, "youtube.com") && !k.free.any({ s => is_part(host, s) }) { all.push(k.tube.clone()) }
+    all
+}
+
+fn Blocking.is_light(k: Blocking, address: str) -> bool {
+    let host = host_at(address)
+    k.light.any({ s => is_part(host, s) })
 }
 
 test "hosts of advertisers are kept out, with all that is below them" {
@@ -75,8 +90,8 @@ test "hosts of advertisers are kept out, with all that is below them" {
 
 test "YouTube gets its script unless it is free" {
     let k = Blocking { on: true, tube: "x" }
-    assert k.scripts("https://www.youtube.com/watch?v=1").len() == 1
-    assert k.scripts("https://notyoutube.com/").len() == 0
+    assert k.scripts("https://www.youtube.com/watch?v=1").len() == 2
+    assert k.scripts("https://notyoutube.com/").len() == 1
     k.free = ["youtube.com"]
     assert k.scripts("https://www.youtube.com/").len() == 0
 }

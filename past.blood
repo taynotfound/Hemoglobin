@@ -43,7 +43,7 @@ fn Browser.note_past(mut b: Browser, t: u64) needs { std.sys.Clock } {
 
 /// Writes down which tabs there are, and the closed ones.
 fn Browser.save_tabs(b: Browser) needs { std.sys.Fs } {
-    if !b.options.window || b.is_driven || b.profile.folder == "" { return }
+    if !b.options.window || b.is_driven || b.profile.folder == "" || !b.options.keeps_past { return }
     let open: Vec<PastTab> = []
     for t in b.tabs { if t.past() is .Some(p) { open.push(PastTab { was_open: true, was_shown: t.id == b.active, ..p.clone() }) } }
     // Those of the time before stay the last ones until there are others.
