@@ -1,5 +1,7 @@
 <h1><img src="docs/assets/hero.svg" alt="Hemoglobin"></h1>
 
+> **This is a modified version**, made for the browser [Platelet](https://github.com/taynotfound/platelet). [What is different](PLATELET.md). The original is [G-man3207/Hemoglobin](https://github.com/G-man3207/Hemoglobin).
+
 **A browser that you can share with your agent**, written from scratch in [Blood](https://blood-lang.org). The command is `hemo`.
 
 <img src="docs/assets/joined.png" alt="A shopping cart in the Hemoglobin window whose total says NaN. The toolbar says that an agent clicks Pay now, and a red ring shows where. Beside it is what the agent reads: the page as text, that the user has selected NaN, the error in the console, and the answer of the server to the click.">
