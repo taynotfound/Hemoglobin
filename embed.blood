@@ -159,6 +159,8 @@ fn Embed.hear(mut e: Embed, mut b: Browser, move n: News) -> bool needs { Machin
             }
         }
         .Found { page, count, .. } => if page == e.shown(b) { e.say("found ${e.front} $count") }
+        // What the page left of a wheel that turned with Ctrl, in thousandths of a notch.
+        .Zooms(by) => if by != 0.0 { e.say("zoom-wheel ${e.front} ${(by * e.zoom / NOTCH_GOES * 1000.0).to_i32()}") }
         .Copy(clip) => e.say("clip ${escape(clip.text)}")
         .Popup(url) => e.say("open ${e.front} $url")
         .Menu { page: from, menu, .. } => if from == e.shown(b) || e.front != 0 { e.offer(b, move menu) }
