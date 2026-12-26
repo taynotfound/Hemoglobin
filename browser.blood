@@ -34,6 +34,8 @@ pub struct Options {
 }
 
 pub struct Browser {
+    /// For a program that shows our pages: `embed`.
+    blocking: Blocking = Blocking { }
     /// In the order of the tab strip.
     pub tabs: Vec<Tab>
     /// The number of the tab that shows; 0 without any.

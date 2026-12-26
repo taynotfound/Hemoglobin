@@ -93,7 +93,9 @@ fn Browser.lose_plugin(mut b: Browser, number: u32, why: str) needs { Machine } 
 
 /// The scripts of plugins for a page.
 fn Browser.scripts_for(b: Browser, address: str) -> Vec<str> {
-    [x.script.clone() for x in b.plugins if x.script != "" && x.pages.any({ p => matches(p, address) })]
+    let all = b.blocking.scripts(address)
+    for x in b.plugins { if x.script != "" && x.pages.any({ p => matches(p, address) }) { all.push(x.script.clone()) } }
+    all
 }
 
 /// Whether an address fits a pattern, in which `*` stands for anything.

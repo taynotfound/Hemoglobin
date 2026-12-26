@@ -1,0 +1,82 @@
+/// What another program that shows our pages wants kept out of them.
+namespace hemo
+
+pub struct Blocking {
+    on: bool = false
+    /// Hosts of advertisers, one a line, in the order of their bytes.
+    hosts: str = ""
+    /// Sites where the user allows everything.
+    free: Vec<str> = []
+    /// What runs first in every page of YouTube.
+    tube: str = ""
+    /// How many requests never left.
+    kept_out: u64 = 0
+}
+
+/// The host in an address, or nothing.
+priv fn host_at(url: str) -> str {
+    let from = (url.find("://") ?? return "") + 3
+    let to = from
+    while to < url.len() && url.byte(to) != '/' && url.byte(to) != '?' && url.byte(to) != '#' && url.byte(to) != ':' { to += 1 }
+    url[from..to].clone()
+}
+
+/// Whether `host` is this site or a part of it.
+priv fn is_part(host: str, site: str) -> bool { host == site || host.ends_with(".$site") }
+
+/// Whether a sorted text has this line.
+priv fn has_line(text: str, line: str) -> bool {
+    let (low, high): (u64, u64) = (0, text.len())
+    while low < high {
+        let start = (low + high) / 2
+        while start > low && text.byte(start - 1) != '\n' { start -= 1 }
+        let end = start
+        while end < text.len() && text.byte(end) != '\n' { end += 1 }
+        let here = text[start..end]
+        if here == line { return true }
+        if here < line { low = end + 1 } else { high = start }
+    }
+    false
+}
+
+/// Whether a request of the page at `page` is to stay here.
+fn Blocking.keeps(k: Blocking, page: str, url: str) -> bool {
+    if !k.on || k.hosts == "" { return false }
+    let (own, host) = (host_at(page), host_at(url))
+    if host == "" || k.free.any({ s => is_part(own, s) }) { return false }
+    let name = host.clone()
+    loop {
+        // A site may always ask itself.
+        if is_part(own, name) { return false }
+        if has_line(k.hosts, name) { return true }
+        let dot = name.find(".") ?? return false
+        name = name[dot + 1..].clone()
+    }
+}
+
+/// Scripts for a page on top of those of the plugins.
+fn Blocking.scripts(k: Blocking, address: str) -> Vec<str> {
+    let host = host_at(address)
+    if k.on && k.tube != "" && is_part(host, "youtube.com") && !k.free.any({ s => is_part(host, s) }) { [k.tube.clone()] } else { [] }
+}
+
+test "hosts of advertisers are kept out, with all that is below them" {
+    let k = Blocking { on: true, hosts: "ads.example\nshop.example\ntrack.other.example\nzz.example\n", free: ["free.example"] }
+    assert k.keeps("https://news.example/a", "https://ads.example/x.js")
+    assert k.keeps("https://news.example/a", "https://a.b.ads.example:8080/x.js")
+    assert k.keeps("https://news.example/a", "https://zz.example?x")
+    assert k.keeps("https://news.example/a", "https://track.other.example/")
+    assert !k.keeps("https://news.example/a", "https://other.example/")
+    assert !k.keeps("https://news.example/a", "https://notads.example/")
+    assert !k.keeps("https://www.shop.example/", "https://shop.example/x.js")
+    assert !k.keeps("https://www.free.example/", "https://ads.example/x.js")
+    assert !k.keeps("https://news.example/a", "data:text/plain,ads.example")
+}
+
+test "YouTube gets its script unless it is free" {
+    let k = Blocking { on: true, tube: "x" }
+    assert k.scripts("https://www.youtube.com/watch?v=1").len() == 1
+    assert k.scripts("https://notyoutube.com/").len() == 0
+    k.free = ["youtube.com"]
+    assert k.scripts("https://www.youtube.com/").len() == 0
+}

@@ -517,6 +517,22 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             e.view.dark = rest == "1"
             return e.fit(mut b)
         }
+        "block" => {
+            b.blocking.on = rest == "1"
+            return
+        }
+        "tracker-hosts" => {
+            b.blocking.hosts = if rest == "" { "" } else { std.sys.Fs.read_text(rest) ?? "" }
+            return
+        }
+        "ads-script" => {
+            b.blocking.tube = std.sys.Fs.read_text(rest) ?? ""
+            return
+        }
+        "free" => {
+            b.blocking.free = [w.clone() for w in rest.split(" ") if w != ""]
+            return
+        }
         "ack" => {
             if rest != "0" { return }
             e.waits = false

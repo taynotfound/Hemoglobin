@@ -68,6 +68,10 @@ fn Browser.obey_any(mut b: Browser, id: u32, number: u32, move message: page.Out
     let t = b.tab(id) ?? return
     match move message {
         .Fetch(r) if r.url.starts_with("blob:") => b.find_blob(number, r)
+        .Fetch(r) if r.purpose != .Document && b.blocking.keeps(b.pages[i].url, r.url) => {
+            b.blocking.kept_out += 1
+            b.pages[i].send(.Failed { id: r.id, message: "it was blocked" })
+        }
         .Fetch(r) => if b.ask_plugins(number, move r) is .Some(r) { b.send_out(number, move r) }
         .Link(address) => {
             b.tabs[t].link = cut(address, MAX_TITLE)
