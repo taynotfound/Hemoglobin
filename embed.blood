@@ -384,6 +384,13 @@ fn Embed.show(mut e: Embed, mut b: Browser) needs { Machine } {
         e.ahead.retain({ p => p == number })
         e.pace()
     }
+    // A picture of the size before is never handed over, so nobody would say that it was taken, and the page would wait for that with the
+    // next one.
+    if !e.waits && number != 0 && !b.is_as_large(number) && e.ahead.contains(number) {
+        b.painted(number)
+        e.ahead.retain({ p => p != number })
+        e.pace()
+    }
     if e.waits || !e.fresh || number == 0 || !b.has_picture(number) || !b.is_as_large(number) { return }
     let i = b.page(number) ?? return
     let (width, height) = b.pages[i].picture_size()
