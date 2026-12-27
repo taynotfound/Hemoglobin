@@ -8,7 +8,9 @@ const KEY_TAIL: str = "\n})();"
 const HEARD: str = "'<<P'+(globalThis.plateletHeard?.()??'')+'P>>'"
 
 /// Turns a light page dark by its colours, and pictures back. Pages that are dark by themselves stay as they are.
-const DIM: str = "(()=>{if(self!==top)return;const id='platelet-dim';const light=e=>{const m=e&&getComputedStyle(e).backgroundColor.match(/[\\d.]+/g);return !m||m.length>3&&+m[3]===0?null:m[0]*.3+m[1]*.59+m[2]*.11>140};globalThis.plateletDim=on=>{const s=document.getElementById(id);if(!on){s?.remove();return}if(s||!document.body)return;const l=light(document.body)??light(document.documentElement);if(l===false||l===null&&/dark/.test(getComputedStyle(document.documentElement).colorScheme))return;const n=document.createElement('style');n.id=id;n.textContent='html{filter:invert(.91) hue-rotate(180deg)!important;background-color:#fff!important}img:not([src*=\".svg\"]):not([src^=\"data:image/svg\"]),video,canvas,iframe,embed,object{filter:invert(1) hue-rotate(180deg)!important}';(document.head??document.documentElement).append(n)};const go=()=>globalThis.plateletDim(true);if(document.body)go();else document.addEventListener('DOMContentLoaded',go)})();"
+/// It does so as soon as there is a body, or the page would be white until all of it is there, and looks again at the end,
+/// when a page may have turned out dark.
+const DIM: str = "(()=>{if(self!==top)return;const id='platelet-dim';const light=e=>{const m=e&&getComputedStyle(e).backgroundColor.match(/[\\d.]+/g);return !m||m.length>3&&+m[3]===0?null:m[0]*.3+m[1]*.59+m[2]*.11>140};globalThis.plateletDim=on=>{const s=document.getElementById(id);if(!on){s?.remove();return}if(!document.body)return;if(s)s.disabled=true;const l=light(document.body)??light(document.documentElement);if(l===false||l===null&&/dark/.test(getComputedStyle(document.documentElement).colorScheme)){s?.remove();return}if(s){s.disabled=false;return}const n=document.createElement('style');n.id=id;n.textContent='html{filter:invert(.91) hue-rotate(180deg)!important;background-color:#fff!important}img:not([src*=\".svg\"]):not([src^=\"data:image/svg\"]),video,canvas,iframe,embed,object{filter:invert(1) hue-rotate(180deg)!important}';(document.head??document.documentElement).append(n)};const go=()=>globalThis.plateletDim(true);if(document.body)go();else{const w=new MutationObserver(()=>{if(document.body){w.disconnect();go()}});w.observe(document,{childList:true,subtree:true})}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go)})();"
 
 /// Boxes that hold nothing but advertisements, and stay empty without them.
 const HOLES: str = "(()=>{const s=document.createElement('style');s.textContent='ins.adsbygoogle,[id^=\"div-gpt-ad\"],[id^=\"google_ads_\"],[data-ad-slot],[data-google-query-id],.ad-slot,.ad-slot-container,.top-banner-ad-container,.advertisement,.ad-banner,.ad-container{display:none!important}';const put=()=>(document.head??document.documentElement)?.append(s);if(document.documentElement)put();else document.addEventListener('DOMContentLoaded',put)})();"
@@ -93,6 +95,24 @@ fn Embed.fill(mut e: Embed, mut b: Browser, tab: u32, rest: str) needs { Machine
         return e.say("log fill refused: the page changed or is not https")
     }
     let _ = e.slip(mut b, tab, "$FILL(${quoted(unescape(parts[1]))},${quoted(unescape(parts[2]))})")
+}
+
+/// Whether something would be lost with a page: 1 for files picked, 2 for something written, 3 for a film or song somebody is in the middle of.
+const DOZE: str = "'<<N'+Math.max([...document.querySelectorAll('video,audio')].some(e=>isFinite(e.duration)&&e.duration>60&&e.currentTime>5&&!e.ended)?3:0,...[...document.querySelectorAll('input,textarea,[contenteditable]')].map(e=>e.type==='file'?+(e.files.length>0):e.isContentEditable?(e.textContent.trim()?2:0):e.value!==e.defaultValue&&!/^(hidden|button|submit|checkbox|radio|range|color)$/.test(e.type)?2:0))+'N>>'"
+
+/// The answer of a page to `DOZE`. It is let go when there is nothing to lose, unless it came to the front meanwhile.
+fn Embed.doze(mut e: Embed, mut b: Browser, a: Answer) needs { Machine } {
+    let i = e.guests.find_index({ g => g.dozing != 0 && g.dozing == a.id }) ?? return
+    e.guests[i].dozing = 0
+    let (name, tab) = (e.guests[i].name, e.guests[i].tab)
+    let goes = !a.failed && a.text.contains("<<N0N>>") && e.front != name && !e.guests[i].loading
+    if goes {
+        e.guests[i].asleep = true
+        // The tab is to say nothing of a crash.
+        e.guests[i].crashed = true
+        b.rest(tab)
+    }
+    e.say(if goes { "napped $name 1" } else { "napped $name 0" })
 }
 
 /// Lets the user choose files for a page.

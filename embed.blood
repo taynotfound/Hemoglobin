@@ -27,6 +27,10 @@ struct HostTab {
     icon: u64 = 0
     loading: bool = false
     crashed: bool = false
+    /// Its page was let go to save memory. The tab stays, with its history.
+    asleep: bool = false
+    /// The question whether anything would be lost by that, or 0.
+    dozing: u32 = 0
     ways: (bool, bool)
     /// The number of the question it waits for, or 0.
     asking: u32 = 0
@@ -46,12 +50,16 @@ struct Embed {
     buffer: u64 = 0
     /// The other program still reads a buffer.
     waits: bool = false
+    /// The last click was an ordinary one with Shift held: its link is to be looked at in a small window.
+    peeks: bool = false
     /// The page has painted since the last picture.
     fresh: bool = false
     /// Pages that wait to hear that their picture was shown.
     ahead: Vec<u32> = []
     /// When the screen begins with its next picture, by our own count.
     beat_at: u64
+    /// When the last picture was begun.
+    beaten: u64 = 0
     guests: Vec<HostTab> = []
     front: u64 = 0
     dots: (u32, u32)
@@ -117,6 +125,7 @@ fn embed(folder: str) -> u8 needs { Machine, std.sys.Unix, std.tasks.Tasks } {
             let now = std.sys.Clock.now()
             if now >= e.beat_at {
                 e.beat_at = std.u64.MAX
+                e.beaten = now
                 b.beat(now)
             }
             e.peek(mut b)
@@ -165,7 +174,10 @@ fn Embed.hear(mut e: Embed, mut b: Browser, move n: News) -> bool needs { Machin
         .Popup(url) => e.say("open ${e.front} $url")
         .Menu { page: from, menu, .. } => if from == e.shown(b) || e.front != 0 { e.offer(b, move menu) }
         .Pick { page: from, many, .. } => e.pick(mut b, from, many)
-        .Answer(a) => e.told(a)
+        .Answer(a) => {
+            e.doze(mut b, a)
+            e.told(a)
+        }
         .Downloads => e.fetch(b)
         .Quit => return false
         _ => {}
@@ -180,6 +192,7 @@ fn Embed.offer(mut e: Embed, b: Browser, move m: page.Menu) needs { Machine } {
     let all: Vec<(str, str)> = []
     if m.link != "" {
         all.push(("open-link", "Open link in new tab"))
+        all.push(("peek-link", "Peek in a small window"))
         all.push(("copy-link", "Copy link"))
         all.push(("save-link", "Save link"))
     }
@@ -219,6 +232,7 @@ fn Embed.choose(mut e: Embed, mut b: Browser, tab: u32, nth: i64) needs { Machin
     match offers[nth.to_u64()] {
         "open-link" => e.say("open ${e.front} $link")
         "open-image" => e.say("open ${e.front} $image")
+        "peek-link" => e.say("peek ${e.front} $link")
         "copy-link" => e.say("clip ${escape(link)}")
         "copy-image" => e.say("clip ${escape(image)}")
         "copy" => e.say("clip ${escape(selected)}")
@@ -349,7 +363,7 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
             continue
         }
         if url == "about:blank" { continue }
-        e.say("${if b.active == id { "open" } else { "open-behind" }} ${e.front} $url")
+        e.say("${if b.active != id { "open-behind" } else if e.peeks { "peek" } else { "open" }} ${e.front} $url")
         b.close_tab(id)
     }
     // Such a window closes itself when it is done.
@@ -386,9 +400,10 @@ fn Embed.show(mut e: Embed, mut b: Browser) needs { Machine } {
     e.fresh = false
 }
 
-/// The next picture isn't wanted before the screen has room for it.
+/// The next picture isn't wanted before the screen has room for it: one beat of the screen after the last was begun, and not after it was
+/// taken, as the time for drawing and handing over would come on top.
 fn Embed.pace(mut e: Embed) needs { std.sys.Clock } {
-    if e.beat_at == std.u64.MAX { e.beat_at = std.sys.Clock.now() + 16_000_000 }
+    if e.beat_at == std.u64.MAX { e.beat_at = std.num.max(std.sys.Clock.now(), e.beaten + 16_666_667) }
 }
 
 /// Takes the lines that came.
@@ -597,6 +612,7 @@ fn Embed.point(mut e: Embed, mut b: Browser, kind: page.MouseKind, line: str) ne
     }
     let clicks = e.clicks
     if kind == .Up {
+        e.peeks = bit == 1 && mods & page.SHIFT != 0 && mods & page.CONTROL == 0
         e.buttons &= 0xFF ^ bit
         e.ask_soon(120_000_000)
     }
@@ -711,7 +727,16 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
     }
     let name = std.num.parse_u64(word(mut rest)) ?? return
     if what == "load" {
-        if e.at(name) is .Some(i) { return b.visit(e.guests[i].tab, rest) }
+        if e.at(name) is .Some(i) {
+            let tab = e.guests[i].tab
+            if e.guests[i].asleep {
+                e.guests[i].asleep = false
+                e.guests[i].crashed = false
+                // Back to where it was, with all that lies before and after it.
+                if e.guests[i].url == rest { return b.wake(tab) }
+            }
+            return b.visit(tab, rest)
+        }
         let tab = b.open_tab(rest, false)
         if tab != 0 { e.guests.push(HostTab { name, tab, ways: (false, false) }) }
         return
@@ -730,6 +755,10 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             b.select(tab)
             b.send(e.shown(b), .Focused(true))
             e.fresh = true
+        }
+        "nap" => {
+            if e.front == name || e.guests[i].loading || e.guests[i].asleep || e.guests[i].asking != 0 { return e.say("napped $name 0") }
+            e.guests[i].dozing = e.slip(mut b, tab, DOZE)
         }
         "close" => {
             e.guests.retain({ g => g.name != name })

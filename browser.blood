@@ -1419,6 +1419,21 @@ fn Browser.revisit(mut b: Browser, id: u32, at: u64, reload: bool) needs { Machi
     b.load(id, .None, move n, .To(at))
 }
 
+/// Lets the page of a tab go, frames and all, to save memory. The tab keeps its history, and `wake` brings the page back.
+pub fn Browser.rest(mut b: Browser, id: u32) needs { Machine } {
+    let t = b.tab(id) ?? return
+    let live = b.tabs[t].live
+    for n in b.children_of(live) { b.end_child(n, "asleep") }
+    b.lose_one(live, "asleep")
+}
+
+/// Loads the page of a tab that rests, where it was.
+pub fn Browser.wake(mut b: Browser, id: u32) needs { Machine } {
+    let t = b.tab(id) ?? return
+    if b.tabs[t].visits.is_empty() { return b.reload(id) }
+    b.revisit(id, b.tabs[t].at, false)
+}
+
 /// Back or forward by `n` entries.
 pub fn Browser.go(mut b: Browser, id: u32, n: i32) needs { Machine } {
     let t = b.tab(id) ?? return
