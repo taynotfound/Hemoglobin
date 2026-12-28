@@ -324,6 +324,8 @@ priv fn Shell.hear(mut s: Shell, mut b: hemo.Browser, move n: hemo.News) needs {
             s.d.paste(s.w, .Primary)
         }
         .Took { ask, used } => if ask == s.hopes { s.end_hope(mut b, used) }
+        // Only for a program around this one: `Embed.hear`.
+        .Rolls(_) => {}
         .Zooms(by) if by == 0.0 => {
             s.pinches = true
             let far = std.mem.replace(mut s.pinched, 0.0)

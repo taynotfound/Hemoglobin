@@ -7,6 +7,8 @@ pub struct Films {
     pub players: Vec<Player>
     /// Of players and of SourceBuffers.
     pub reels: js.Pool<Reel>
+    /// The browser knows that one of them is work: `Out.Rolls`.
+    is_told: bool
 }
 
 pub struct Player {
@@ -107,6 +109,10 @@ const MAX_FILE: u64 = 96 * 1024 * 1024
 const MAX_SHOTS: u64 = 6
 const ALL_SHOTS: u64 = 16_000_000
 const LARGE_SHOT: u64 = 9_000_000
+/// A film of so many pixels that moves keeps the processor busy: 640 x 360.
+const WORK: u64 = 230_400
+/// One that moves so soon after its page came, in milliseconds, was not started by a click.
+const BY_ITSELF: f64 = 4000.0
 const STRANGE: str = "Its pictures can't be unpacked"
 /// The sound is sent so many seconds ahead.
 const SOUND_AHEAD: f64 = 0.5
@@ -118,7 +124,7 @@ const NEVER: f64 = -1.0e9
 /// Who read a picture wants the next ones for so long, in milliseconds.
 const READS: f64 = 1000.0
 
-fn Films.new() -> Films { Films { players: [], reels: js.Pool.new() } }
+fn Films.new() -> Films { Films { players: [], reels: js.Pool.new(), is_told: false } }
 
 impl std.Default for Reel {
     fn default() -> Reel { Reel.new() }
@@ -548,6 +554,11 @@ priv fn Page.unpack_ahead(mut p: Page, i: u64) -> bool {
     let kept = x.shots.find_index({ s => s.picture.time > now }) ?? x.shots.len()
     // Huge ones would take too much memory.
     let pixels = if x.shots.is_empty() { 1u64 } else { std.num.max(x.shots[0].picture.width.to_u64() * x.shots[0].picture.height.to_u64(), x.size.0.to_u64() * x.size.1.to_u64()) }
+    if x.moves && !p.films.is_told && pixels >= WORK {
+        p.films.is_told = true
+        p.out.push(.Rolls(p.now - p.started < BY_ITSELF))
+        return p.unpack_ahead(i)
+    }
     let most = if pixels <= LARGE_SHOT { std.num.clamp(ALL_SHOTS / pixels, 2, MAX_SHOTS) } else { 1 }
     if x.moves && x.shots.len() - kept + x.away.to_u64() >= most { return false }
     // What stands still needs no more than the picture for this moment.

@@ -353,6 +353,9 @@ pub enum Out {
     /// The wheel turned so far with Ctrl, and no script wants that for itself. 0: two fingers on the screen go apart or together, as far as
     /// the browser saw.
     Zooms(f32)
+    /// A film of some size began to move, by itself or as somebody wanted it. Said once: a program around this one may have an engine that
+    /// unpacks them on the graphics card.
+    Rolls(bool)
     /// From a frame: a finger over it scrolls the page around it by this, for nothing in the frame goes on that way.
     Dragged { dx: f32, dy: f32 }
     /// Where the user can type now, or nowhere. Input methods want to know. Passwords are none of their business.

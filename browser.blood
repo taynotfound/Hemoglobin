@@ -195,6 +195,8 @@ pub enum News {
     /// far with Ctrl.
     Took { ask: u32, used: bool }
     Zooms(f32)
+    /// A film began to move in the page that shows, by itself or not.
+    Rolls(bool)
     /// The user dropped a link or a text from the page above it.
     DroppedAbove(str)
     /// A page may see what is on the clipboard: `give_clipboard`.
