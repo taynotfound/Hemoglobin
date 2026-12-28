@@ -33,7 +33,8 @@ struct HostTab {
     asleep: bool = false
     /// The question whether anything would be lost by that, or 0.
     dozing: u32 = 0
-    ways: (bool, bool)
+    /// The last history line said.
+    steps: str = ""
     /// The number of the question it waits for, or 0.
     asking: u32 = 0
 }
@@ -331,10 +332,21 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
             e.guests[i].icon = b.tabs[t].icon.len()
             if small_icon(b.tabs[t].icon) is .Some(data) { e.say("icon $name $data") }
         }
-        let ways = (b.tabs[t].at > 0, b.tabs[t].at + 1 < b.tabs[t].visits.len())
-        if ways != e.guests[i].ways {
-            e.guests[i].ways = ways
-            e.say("history $name ${if ways.0 { "1" } else { "0" }} ${if ways.1 { "1" } else { "0" }}")
+        // The addresses on either side follow, nearest first, so that a tab that leaves for another engine keeps its steps.
+        let at = b.tabs[t].at
+        let n = b.tabs[t].visits.len()
+        let line = "history $name ${if at > 0 { "1" } else { "0" }} ${if at + 1 < n { "1" } else { "0" }}"
+        let back: Vec<str> = []
+        while back.len() < 30 && back.len() < at && plain_step(b.tabs[t].visits[at - 1 - back.len()].url) { back.push(b.tabs[t].visits[at - 1 - back.len()].url.clone()) }
+        let forward: Vec<str> = []
+        while forward.len() < 30 && at + 1 + forward.len() < n && plain_step(b.tabs[t].visits[at + 1 + forward.len()].url) { forward.push(b.tabs[t].visits[at + 1 + forward.len()].url.clone()) }
+        line.push(" ${back.len()}")
+        for u in back { line.push(" $u") }
+        line.push(" ${forward.len()}")
+        for u in forward { line.push(" $u") }
+        if line != e.guests[i].steps {
+            e.guests[i].steps = line.clone()
+            e.say(line)
         }
         if b.tabs[t].link != e.guests[i].link {
             e.guests[i].link = b.tabs[t].link.clone()
@@ -365,7 +377,7 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
         if b.tabs[t].opener.is_some() {
             if e.made == 0 { e.made = FIRST_MADE + (std.sys.Clock.now() / 1_000_000_000 % 100_000) * 1000 }
             e.made += 1
-            e.guests.push(HostTab { name: e.made, tab: id, ways: (false, false) })
+            e.guests.push(HostTab { name: e.made, tab: id })
             e.say("popup ${e.front} ${e.made} ${if url == "" { "about:blank" } else { url }}")
             continue
         }
@@ -762,7 +774,7 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             return b.visit(tab, rest)
         }
         let tab = b.open_tab(rest, false)
-        if tab != 0 { e.guests.push(HostTab { name, tab, ways: (false, false) }) }
+        if tab != 0 { e.guests.push(HostTab { name, tab }) }
         return
     }
     if what == "show" && e.at(name) is .None {
@@ -843,3 +855,6 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         _ => {}
     }
 }
+
+/// An address fit for a history line: no space in it, and not so long as a picture in data:.
+fn plain_step(u: str) -> bool { !u.is_empty() && u.len() <= 4096 && !u.contains(" ") && !u.contains("\t") && !u.contains("\n") }
