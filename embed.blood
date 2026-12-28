@@ -479,22 +479,32 @@ fn Embed.hand_shelf(mut e: Embed, mut b: Browser, address: str) needs { Machine 
     if line.len() < 4_000_000 { e.say(line) }
 }
 
-/// Takes such lines. A site that has cookies here keeps its own, unless these are to replace them.
+/// Takes such lines. Those that are to replace a site's own take the place of all of them. The others come in beside
+/// what is here: one with the name of a cookie that is here comes in only if it lasts longer, as it was set later then.
 fn take_over(mut b: Browser, text: str, replaces: bool) needs { Machine } {
-    let had = std.Map.new<str, bool>()
-    for c in b.net.cookies() { had.insert(net.registered(c.domain), true) }
+    let had = std.Map.new<str, (str, i64)>()
+    if replaces {
+        let owners: Vec<str> = []
+        for line in text.split("\n") {
+            let p = line.split("\t")
+            if p.len() < 8 { continue }
+            let owner = net.registered(if p[0].starts_with(".") { p[0][1..].clone() } else { p[0].clone() })
+            if !owners.contains(owner) { b.net.clear_cookies(owner); owners.push(owner) }
+        }
+    }
+    else {
+        for c in b.net.cookies() {
+            let dot = if c.host_only { "" } else { "." }
+            had.insert("$dot${c.domain}\t${c.path}\t${c.name}", (c.value.clone(), c.expires ?? 0))
+        }
+    }
     for line in text.split("\n") {
         let p = line.split("\t")
         if p.len() < 8 { continue }
         let below = p[0].starts_with(".")
         let domain = if below { p[0][1..].clone() } else { p[0].clone() }
-        let owner = net.registered(domain)
-        if had.get_cloned(owner) is .Some(true) {
-            if !replaces { continue }
-            b.net.clear_cookies(owner)
-            had.insert(owner.clone(), false)
-        }
         let end = std.num.parse_i64(p[4]) ?? 0
+        if had.get_cloned("${p[0]}\t${p[1]}\t${p[2]}") is .Some((value, ends)) && (value == p[3] || end <= ends) { continue }
         let _ = b.net.set_cookie(net.Cookie {
             name: p[2].clone(), value: p[3].clone(), domain, host_only: !below, path: p[1].clone(), secure: p[5] == "1", http_only: p[6] == "1",
             same_site: if p[7] == "0" { .None } else if p[7] == "2" { .Strict } else { .Lax }, expires: if end == 0 { .None } else { .Some(end) },
