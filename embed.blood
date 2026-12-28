@@ -850,8 +850,12 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
         "paste" => b.send(e.shown(b), .Paste(page.Clip { text: unescape(rest) }))
         "option" => e.choose(mut b, tab, rest.parse_i64() ?? -1)
         "find" => b.find(tab, rest, false)
-        "find-next" => b.find(tab, "", false)
-        "find-prev" => b.find(tab, "", true)
+        // Empty words would end the search; the next place is one for the same words.
+        "find-next" | "find-prev" => {
+            let t = b.tab(tab) ?? return
+            let words = if b.tabs[t].finding is .Some(f) { f.text.clone() } else { return }
+            b.find(tab, words, what == "find-prev")
+        }
         _ => {}
     }
 }
