@@ -27,6 +27,8 @@ struct HostTab {
     icon: u64 = 0
     loading: bool = false
     crashed: bool = false
+    /// Something in it is heard.
+    heard: bool = false
     /// Its page was let go to save memory. The tab stays, with its history.
     asleep: bool = false
     /// The question whether anything would be lost by that, or 0.
@@ -321,6 +323,10 @@ fn Embed.follow(mut e: Embed, mut b: Browser) needs { Machine } {
             e.say(line)
         }
         if b.tabs[t].zoom != e.zoom { b.zoom(e.guests[i].tab, e.zoom) }
+        if b.tabs[t].is_heard != e.guests[i].heard {
+            e.guests[i].heard = b.tabs[t].is_heard
+            e.say("sound $name ${if e.guests[i].heard { "1" } else { "0" }}")
+        }
         if b.tabs[t].icon.len() != e.guests[i].icon {
             e.guests[i].icon = b.tabs[t].icon.len()
             if small_icon(b.tabs[t].icon) is .Some(data) { e.say("icon $name $data") }
@@ -790,6 +796,7 @@ fn Embed.obey(mut e: Embed, mut b: Browser, line: str) needs { Machine } {
             b.reload(tab)
         }
         "stop" => b.stop(tab)
+        "mute" => b.hush(tab, rest == "1")
         "focus" => {
             e.held = []
             b.send(e.shown(b), .Focused(rest == "1"))
