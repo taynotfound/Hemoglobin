@@ -638,7 +638,13 @@ priv fn Parser.primary(mut p: Parser, mut vm: Vm, arrow_ok: bool) -> NodeId fail
             let c = p.class(mut vm, false, false)?
             p.add(.Class(c), at)
         }
-        .Template => p.template(mut vm, false)?
+        .Template => {
+            if p.src[p.end - 1] != '`' { return p.template(mut vm, false)? }
+            // Nothing is put into it. Tools that make scripts smaller write most strings so.
+            let s = p.cooked(mut vm, p.start + 1, p.end - 1, true)?
+            p.next()?
+            p.add(.String(s), at)
+        }
         .Slash | .SlashAssign => p.regexp(mut vm)?
         .New => p.new_expression(mut vm)?
         .Import => p.import_expression(mut vm)?

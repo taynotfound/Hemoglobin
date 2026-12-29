@@ -351,6 +351,10 @@ test "literals" {
     assert tree("0xFFn; 1_0n") == "0xFFn 10n"
     assert tree("'\\x41\\u{1F600}\\101\\\n\\q'") == "\"A\\55357;\\56832;Aq\""
     assert tree("`a$${b}\\n$${c}`") == "(template \"a\" \"\\10;\" raw \"\\92;n\" \"\" | b c)"
+    // One that nothing is put into is a string, but starts no strict mode.
+    assert tree("`a\\n`") == tree("'a\\n'") && tree("``") == tree("''") && tree("a[`b`]") == tree("a['b']") && tree("`a`.b") == tree("'a'.b")
+    assert !tree("`use strict`; with (a) b").contains("@") && tree("'use strict'; with (a) b").contains("@")
+    assert tree("`\\07`").contains("@")
     assert tree("a`\\u`") == "(tag a (template malformed raw \"\\92;u\" |))"
     assert tree("`\\u`") == "Invalid Unicode escape sequence @1"
     assert tree("({1.50: 1, 'a-b': 2, 0x10n: 3})") == "{ (: 1.5 1) (: a-b 2) (: 16 3) }"
