@@ -171,6 +171,50 @@ test "triangles cover what they should, once" {
     for y in 0..20i32 { for x in 0..20i32 { assert "$x $y ${g.pixel(x, y).split(" ")[2]}" == "$x $y 64" } }
 }
 
+test "two halves of a rectangle look the same drawn at once" {
+    for antialias in [false, true] {
+        let g = drawing(true, antialias, 24, PLACE, "precision mediump float; varying vec2 v; void main() { gl_FragColor = vec4(v * 0.2 + 0.3, gl_FrontFacing ? 0.2 : 0.1, 0.4); }")
+        g.switch(0x0BE2, true)
+        g.blend_function(1, 1, 1, 1)
+        // On the middle of pixels, between them, narrower than one, and beyond the sides.
+        for (l, b, r, t) in [(-0.7916667f32, -0.4583333f32, 0.2083333f32, 0.625f32), (-0.5, -0.5, 0.5, 0.25), (-0.541666, -0.29, 0.13, 0.291666), (0.1, 0.1, 0.11, 0.9), (-1.7, -0.2, 0.3, 1.9), (0.61, -0.7, -0.33, 0.77), (0.0, 0.0, 0.0, 0.5)] {
+            for order in [[l, b, r, b, l, t, r, b, r, t, l, t], [l, b, l, t, r, b, r, t, r, b, l, t], [r, t, l, b, r, b, l, b, r, t, l, t], [l, b, r, b, l, t, l, t, r, b, r, t], [l, b, r, b, l, t, r, t, l, t, l, b]] {
+                let data: Vec<u8> = []
+                for x in order { data.append_copy([(x.to_bits() >> (i * 8)).to_u8() for i in 0..4u32]) }
+                g.buffer_data(0x8892, data.len().to_i64(), .Some(data.clone()), 0x88E4)
+                let (once, twice) = (Vec.filled<u8>(24 * 24 * 4, 0), Vec.filled<u8>(24 * 24 * 4, 0))
+                g.clear(0x4000)
+                g.draw(SQUARE)
+                g.read_pixels(0, 0, 24, 24, RGBA, UNSIGNED_BYTE, UNSIGNED_BYTE, mut once)
+                g.clear(0x4000)
+                g.draw(Call { count: 3, ..SQUARE })
+                g.draw(Call { first: 3, count: 3, ..SQUARE })
+                g.read_pixels(0, 0, 24, 24, RGBA, UNSIGNED_BYTE, UNSIGNED_BYTE, mut twice)
+                for i in 0..once.len() { assert "$l $b $r $t, ${i / 4 % 24} ${i / 96}: ${(once[i].to_i32() - twice[i].to_i32()).abs() < 2}" == "$l $b $r $t, ${i / 4 % 24} ${i / 96}: true" }
+            }
+        }
+    }
+}
+
+test "one colour for all pixels mixes with what is under each" {
+    let g = drawing(true, false, 16, PLACE, "precision mediump float; varying vec2 v; uniform vec4 color; void main() { gl_FragColor = color; }")
+    let l = g.uniform_location(1, "color") ?? 9
+    g.switch(0x0C11, true)
+    for (x, red) in [(0i32, 0.25f32), (8, 0.75)] {
+        g.scissor(x, 0, 8, 16)
+        g.clear_values(.Some([red, 0.0, 0.0, 1.0]), .None, .None)
+        g.clear(0x4000)
+    }
+    g.switch(0x0C11, false)
+    g.switch(0x0BE2, true)
+    g.blend_function(0x0302, 0x0303, 0x0302, 0x0303)
+    for green in [0x3F800000u32, 0] {
+        g.set_uniform(1, g.round_of(1), l, FLOAT_TYPE, 4, [0, green, 0, 0x3F000000], false)
+        g.draw(SQUARE)
+    }
+    assert "${g.pixel(0, 0)}, ${g.pixel(7, 15)}, ${g.pixel(8, 0)}, ${g.pixel(15, 15)}" == "16 64 0 159, 16 64 0 159, 48 64 0 159, 48 64 0 159"
+}
+
 test "pixels without a colour are clear" {
     let g = drawing(true, false, 16, PLACE, "precision mediump float; varying vec2 v; void main() { if (v.x < 0.0) gl_FragColor = vec4(1.0); else if (v.y > 2.0) gl_FragColor = vec4(0.5); }")
     g.draw(SQUARE)

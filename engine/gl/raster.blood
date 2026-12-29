@@ -125,6 +125,10 @@ struct Draw {
     range: (f32, f32)
     /// How many fragments came through, for queries.
     passed: u64
+    /// The plane of which every pixel has the same colour, if the registers still have it, or `NONE`.
+    held: u32
+    /// What was on the first image under eight pixels of that colour, and what it became.
+    mixed: Option<(simd<u32, 8>, simd<u32, 8>)>
     is_tired: bool
 }
 
@@ -169,7 +173,8 @@ priv fn Draw.new_plane(mut d: Draw, x: f32, y: f32, is_front: bool) -> u64 {
     at
 }
 
-fn Draw.triangle(mut d: Draw, ia: u32, ib: u32, ic: u32, provoking: u32, mut w: World) {
+/// `is_half`: it is half of an upright rectangle, all of which is drawn.
+fn Draw.triangle(mut d: Draw, ia: u32, ib: u32, ic: u32, provoking: u32, is_half: bool, mut w: World) {
     let (a, b, c) = (d.corners[ia], d.corners[ib], d.corners[ic])
     let area = (b.x - a.x).to_i64() * (c.y - a.y).to_i64() - (c.x - a.x).to_i64() * (b.y - a.y).to_i64()
     if area == 0 { return }
@@ -206,6 +211,13 @@ fn Draw.triangle(mut d: Draw, ia: u32, ib: u32, ic: u32, provoking: u32, mut w: 
         }
     }
     let many = d.tests.is_smooth
+    if is_half {
+        let (x0, x1) = (std.num.min(std.num.min(a.x, b.x), c.x), std.num.max(std.num.max(a.x, b.x), c.x))
+        let (y0, y1) = (std.num.min(std.num.min(a.y, b.y), c.y), std.num.max(std.num.max(a.y, b.y), c.y))
+        if many { return d.shape([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], at.to_u32(), mut w) }
+        // The pixels whose middle is in it, or right on the left or upper side, as for edges.
+        return d.fill([], std.num.max((x0 + 127) >> 8, left), std.num.max((y0 + 128) >> 8, low), std.num.min((x1 + 127) >> 8, right), std.num.min((y1 + 128) >> 8, high), at.to_u32(), mut w)
+    }
     d.fill([edge(a.x, a.y, b.x, b.y, many), edge(b.x, b.y, c.x, c.y, many), edge(c.x, c.y, a.x, a.y, many)], left, low, right, high, at.to_u32(), mut w)
 }
 

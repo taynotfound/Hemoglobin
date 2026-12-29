@@ -243,6 +243,13 @@ priv fn read_smoothly(data: [u8], x: Image, v: View, p: Places, g: u64, offset: 
     let (y0, y1, fy) = fine_axis(load(p.t, g), x.height, v.rules.wrap[1], offset[1])
     let (row, layer) = (whole(x.width), std.simd.u32x8.load(p.layer.b, g * 32))
     let (up, down) = (times(y0, row, layer), times(y1, row, layer))
+    if std.simd.boolx8.bitmask((fx | fy) == whole(0)) == 0xFF {
+        // Right on texels, as letters and pictures in their own size are.
+        let a = words_at(data, up + x0)
+        let scale = part * all(1.0 / 255.0)
+        for k in 0..4u64 { std.simd.f32x8.store(mad(byte_of(a, k.to_u32() * 8), scale, load(out[k], g)), mut out[k].b, g * 32) }
+        return
+    }
     let ((a, b), (c, d)) = if std.simd.boolx8.bitmask(x1 == x0 + whole(1)) == 0xFF { (pairs_at(data, up + x0), pairs_at(data, down + x0)) } else {
         ((words_at(data, up + x0), words_at(data, up + x1)), (words_at(data, down + x0), words_at(data, down + x1)))
     }

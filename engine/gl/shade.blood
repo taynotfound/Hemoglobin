@@ -15,20 +15,15 @@ fn Draw.shade(mut d: Draw, mut w: World) {
         d.batch.cover[s] = 0
         for r in 0..2u64 { std.simd.f32x8.store(load_z(d.batch.z, (n - 1) * 2 + r), mut d.batch.z.b, s * 64 + r * 32) }
     }
-    if !d.linked.varyings.is_empty() || d.linked.frag_coord != NONE || d.linked.front_facing != NONE || d.linked.point_coord != NONE { d.inputs() }
-    if d.linked.can_kill {
-        d.course.killed = EMPTY
-        for s in 0..4u64 { for r in 0..2u64 { std.simd.u32x8.store(mask_of(lanes_of(any_of(d.batch.cover[s]) >> (r * 8).to_u32() & 0xFF)), mut d.course.covered.b, s * 64 + r * 32) } }
-    }
-    std.mem.swap(mut w.lookups, mut d.fragment.stage.lookups)
-    if !run(d.fragment.stage.code, mut d.fragment.regs, w, mut d.course) { d.is_tired = true }
-    std.mem.swap(mut w.lookups, mut d.fragment.stage.lookups)
-    if d.is_tired { return }
-    if d.linked.frag_depth != NONE {
-        for g in 0..8u64 {
-            let z = std.simd.f32x8.load(d.fragment.regs[d.linked.frag_depth].b, g * 32)
-            std.simd.f32x8.store(std.simd.f32x8.min(std.simd.f32x8.max(z, all(0.0)), all(1.0)), mut d.batch.z.b, g * 32)
-        }
+    // Where all have the colour of the last ones, the shader has nothing to do.
+    let of = d.batch.of[0]
+    let is_one = d.batch.of == [of; 4]
+    if !is_one || d.held != of {
+        d.held = NONE
+        d.mixed = .None
+        d.run_shader(mut w)
+        if d.is_tired { return }
+        if is_one && d.is_even(of.to_u64()) { d.held = of }
     }
     for s in 0..n {
         let cover = d.batch.cover[s]
@@ -52,6 +47,37 @@ fn Draw.shade(mut d: Draw, mut w: World) {
         for i in 0..d.surfaces.len() {
             if !d.surfaces[i].image.is_there() { hand_over(mut d.surfaces, i) }
             d.paint(i, s, cover)
+        }
+    }
+}
+
+/// Whether all pixels of a plane look the same to the shader.
+priv fn Draw.is_even(d: Draw, p: u64) -> bool {
+    if d.linked.can_kill || d.linked.frag_coord != NONE || d.linked.point_coord != NONE || d.linked.frag_depth != NONE || d.planes[p + 8] != 0.0 || d.planes[p + 9] != 0.0 { return false }
+    let k = p + HEAD
+    for v in d.linked.varyings {
+        for _ in 0..v.count {
+            if d.planes[k + 1] != 0.0 || d.planes[k + 2] != 0.0 { return false }
+            k += 3
+        }
+    }
+    true
+}
+
+priv fn Draw.run_shader(mut d: Draw, mut w: World) {
+    if !d.linked.varyings.is_empty() || d.linked.frag_coord != NONE || d.linked.front_facing != NONE || d.linked.point_coord != NONE { d.inputs() }
+    if d.linked.can_kill {
+        d.course.killed = EMPTY
+        for s in 0..4u64 { for r in 0..2u64 { std.simd.u32x8.store(mask_of(lanes_of(any_of(d.batch.cover[s]) >> (r * 8).to_u32() & 0xFF)), mut d.course.covered.b, s * 64 + r * 32) } }
+    }
+    std.mem.swap(mut w.lookups, mut d.fragment.stage.lookups)
+    if !run(d.fragment.stage.code, mut d.fragment.regs, w, mut d.course) { d.is_tired = true }
+    std.mem.swap(mut w.lookups, mut d.fragment.stage.lookups)
+    if d.is_tired { return }
+    if d.linked.frag_depth != NONE {
+        for g in 0..8u64 {
+            let z = std.simd.f32x8.load(d.fragment.regs[d.linked.frag_depth].b, g * 32)
+            std.simd.f32x8.store(std.simd.f32x8.min(std.simd.f32x8.max(z, all(0.0)), all(1.0)), mut d.batch.z.b, g * 32)
         }
     }
 }
@@ -129,8 +155,13 @@ priv fn Draw.paint_bytes(mut d: Draw, i: u64, s: u64, first: u64, step: u64, cov
         let mask = covered >> (row * 8).to_u32() & 0xFF
         if mask == 0 { continue }
         let (n, at) = (s * 2 + row, (first + row * step) * 4)
-        let (r, g, b, a) = (clamped(d.color(ink, 0, n)), clamped(d.color(ink, 1, n)), clamped(d.color(ink, 2, n)), clamped(d.color(ink, 3, n)))
         let old = std.simd.u32x8.load(d.surfaces[i].image.data, at)
+        let is_easy = d.held != NONE && i == 0 && mask == 0xFF
+        if is_easy && d.mixed is .Some((under, over)) && std.simd.boolx8.bitmask(old == under) == 0xFF {
+            std.simd.u32x8.store(over, mut d.surfaces[i].image.data, at)
+            continue
+        }
+        let (r, g, b, a) = (clamped(d.color(ink, 0, n)), clamped(d.color(ink, 1, n)), clamped(d.color(ink, 2, n)), clamped(d.color(ink, 3, n)))
         if d.tests.blend is .Some(how) {
             let (x, y, z, w) = (unpacked(old, 0), unpacked(old, 1), unpacked(old, 2), unpacked(old, 3))
             if ink.format.is_srgb {
@@ -166,6 +197,7 @@ priv fn Draw.paint_bytes(mut d: Draw, i: u64, s: u64, first: u64, step: u64, cov
         let new = (packed(r, g, b, a) & whole(ink.keep)) | whole(ink.fill)
         if ink.changes != 0xFFFFFFFF { new = (new & whole(ink.changes)) | (old & whole(~ink.changes)) }
         if mask != 0xFF { new = std.simd.u32x8.select(lanes_of(mask), new, old) }
+        if is_easy { d.mixed = .Some((old, new)) }
         std.simd.u32x8.store(new, mut d.surfaces[i].image.data, at)
     }
 }

@@ -293,7 +293,7 @@ pub fn Gl.draw(mut g: Gl, c: Call, room: u64 = FUEL) {
         vertex: move vertex, fragment: move fragment, tests, surfaces: move used, depth: move depth, batch: Batch { count: 0, x: [0; 4], y: [0; 4], cover: [0; 4], of: [0; 4], z: EMPTY }, alpha,
         planes: [], plane: HEAD + numbers * 3 + (if l.point_coord != NONE { 6 } else { 0 }), corners: [], outs: [], out: 4 + all, is_early: !l.can_kill && l.frag_depth == NONE && alpha == NONE, needs_depth: tests.has_depth || l.frag_coord != NONE,
         course: Course { killed: EMPTY, covered: EMPTY, fuel }, viewport: [g.state.viewport[0].to_f32(), g.state.viewport[1].to_f32(), g.state.viewport[2].to_f32(), g.state.viewport[3].to_f32()],
-        range: g.state.range, passed: 0, is_tired: false, linked: move l,
+        range: g.state.range, passed: 0, held: NONE, mixed: .None, is_tired: false, linked: move l,
     }
     g.go_through(c, mut d)
     g.spent += fuel - d.course.fuel
@@ -483,13 +483,23 @@ priv fn Gl.flush(mut g: Gl, mut w: Waiting, mut d: Draw) {
     if g.feedbacks.items[g.state.feedback].is_active && !g.feedbacks.items[g.state.feedback].is_paused { g.capture(w, d) }
     if g.state.primitives_query != 0 && g.feedbacks.items[g.state.feedback].is_active && !g.feedbacks.items[g.state.feedback].is_paused { g.queries.items[g.state.primitives_query].result += w.shapes.len() }
     if !g.state.has_discard {
+        let is_done = false
         for i in 0..w.shapes.len() {
+            // It went with the one before.
+            if is_done {
+                is_done = false
+                continue
+            }
             let x = w.shapes[i]
             let last = x[3] & 0x3FFFFFFF
             // What nobody waits for any more goes.
             if d.planes.len() > 1 << 16 { d.shade(mut g.world) }
-            if d.batch.count == 0 { d.planes.clear() }
-            match x[3] >> 30 { 0 => d.point(x[0], mut g.world), 1 => d.any_line(x[0], x[1], last, mut g.world), _ => d.any_triangle(x[0], x[1], x[2], last, mut g.world) }
+            if d.batch.count == 0 {
+                d.planes.clear()
+                d.held = NONE
+            }
+            is_done = i + 1 < w.shapes.len() && d.is_rectangle(x, w.shapes[i + 1])
+            if is_done { d.triangle(x[0], x[1], x[2], last, true, mut g.world) } else { match x[3] >> 30 { 0 => d.point(x[0], mut g.world), 1 => d.any_line(x[0], x[1], last, mut g.world), _ => d.any_triangle(x[0], x[1], x[2], last, mut g.world) } }
             if d.is_tired { break }
         }
     }
@@ -619,10 +629,54 @@ priv fn Draw.inside_of(d: Draw, i: u32, plane: u32) -> f32 {
     match plane { 0 => w - 1.0e-6, 1 => z + w, 2 => w - z, 3 => gx * w + x, 4 => gx * w - x, 5 => gy * w + y, _ => gy * w - y }
 }
 
+/// Whether two triangles are the halves of an upright rectangle in which every number changes only across, only along or not at
+/// all. Most pictures and letters are drawn so.
+priv fn Draw.is_rectangle(d: Draw, x: [u32; 4], y: [u32; 4]) -> bool {
+    if x[3] >> 30 != 2 || y[3] >> 30 != 2 { return false }
+    // The corner that only the first has, the two that both have, and the one that only the second has.
+    let (own, other) = (d.alone(x, y) ?? return false, d.alone(y, x) ?? return false)
+    let (a, b, c, e) = (x[own], x[(own + 1) % 3], x[(own + 2) % 3], y[other])
+    // Turned the same way, the second has them the other way around.
+    if !d.is_same(b, y[(other + 2) % 3]) || !d.is_same(c, y[(other + 1) % 3]) { return false }
+    let (p, q, r, s) = (d.corners[a], d.corners[b], d.corners[c], d.corners[e])
+    if (p.out | q.out | r.out | s.out) & NEEDS_CLIP != 0 || q.rw != p.rw || r.rw != p.rw || s.rw != p.rw || q.z != p.z || r.z != p.z || s.z != p.z { return false }
+    if !(q.x == p.x && r.y == p.y && s.x == r.x && s.y == q.y || q.y == p.y && r.x == p.x && s.y == r.y && s.x == q.x) { return false }
+    for v in d.linked.varyings {
+        for i in 0..v.count {
+            let k = (v.to + i).to_u64() + 4
+            if v.is_flat {
+                if d.number(x[3] & 0x3FFFFFFF, k) != d.number(y[3] & 0x3FFFFFFF, k) { return false }
+                continue
+            }
+            let (m, n, o, t) = (d.number(a, k), d.number(b, k), d.number(c, k), d.number(e, k))
+            if !(n == m && t == o || o == m && t == n) { return false }
+        }
+    }
+    true
+}
+
+/// Which corner of a triangle another one doesn't have.
+priv fn Draw.alone(d: Draw, x: [u32; 4], y: [u32; 4]) -> Option<u64> {
+    for i in 0..3u64 { if !d.is_same(x[i], y[0]) && !d.is_same(x[i], y[1]) && !d.is_same(x[i], y[2]) { return .Some(i) } }
+    .None
+}
+
+/// A number that the vertex shader gave for a corner.
+@inline(always)
+priv fn Draw.number(d: Draw, corner: u32, k: u64) -> f32 { d.outs[corner.to_u64() * d.out + k] }
+
+priv fn Draw.is_same(d: Draw, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let (p, q) = (d.corners[a], d.corners[b])
+    if p.x != q.x || p.y != q.y { return false }
+    for k in 0..d.out { if d.number(a, k) != d.number(b, k) { return false } }
+    true
+}
+
 priv fn Draw.any_triangle(mut d: Draw, a: u32, b: u32, c: u32, last: u32, mut w: World) {
     let (p, q, r) = (d.corners[a].out, d.corners[b].out, d.corners[c].out)
     if p & q & r & 63 != 0 { return }
-    if (p | q | r) & NEEDS_CLIP == 0 { return d.triangle(a, b, c, last, mut w) }
+    if (p | q | r) & NEEDS_CLIP == 0 { return d.triangle(a, b, c, last, false, mut w) }
     d.spend(60)
     let shape: Vec<u32> = [a, b, c]
     for plane in 0..7u32 {
@@ -636,7 +690,7 @@ priv fn Draw.any_triangle(mut d: Draw, a: u32, b: u32, c: u32, last: u32, mut w:
         shape = move next
         if shape.len() < 3 { return }
     }
-    for i in 1..shape.len() - 1 { d.triangle(shape[0], shape[i], shape[i + 1], last, mut w) }
+    for i in 1..shape.len() - 1 { d.triangle(shape[0], shape[i], shape[i + 1], last, false, mut w) }
 }
 
 priv fn Draw.any_line(mut d: Draw, a: u32, b: u32, last: u32, mut w: World) {
