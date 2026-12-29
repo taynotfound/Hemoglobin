@@ -233,7 +233,7 @@ pub fn Cascade.update(mut k: Cascade, mut c: Css, mut d: dom.Dom, mut fonts: fon
             continue
         }
         k.m.host = at.host
-        let own = dirty >= .Own || is_placed || (dirty != .Clean || at.stirs.is_some() && d.nodes[at.stirs.i].dirty != .Clean) && k.looks_inside(d, n, dirty)
+        let own = dirty >= .Own || is_placed || (!k.is_still(d, n) || at.stirs.is_some() && d.nodes[at.stirs.i].dirty != .Clean) && k.looks_inside(d, n)
         if is_calm && !own { continue }
         d.nodes[n.i].dirty = .Clean
         if at.light {
@@ -386,15 +386,18 @@ priv fn Cascade.last_stirred(k: Cascade, d: dom.Dom, first: dom.NodeId) -> dom.N
     let last = dom.NONE
     let at = if k.beside_has.is_empty() { dom.NONE } else { first }
     while at.is_some() {
-        if d.nodes[at.i].dirty != .Clean { last = at }
+        if !k.is_still(d, at) { last = at }
         at = d.nodes[at.i].next
     }
     last
 }
 
+/// Whether nothing changed in `n` that a selector could ask about.
+priv fn Cascade.is_still(k: Cascade, d: dom.Dom, n: dom.NodeId) -> bool { d.nodes[n.i].dirty == .Clean || d.nodes[n.i].dirty == .Inside && k.woken.contains(n) }
+
 /// Whether `n` has to be matched again because of a change further inside, or in a sibling after it.
-priv fn Cascade.looks_inside(k: Cascade, d: dom.Dom, n: dom.NodeId, dirty: dom.Dirty) -> bool {
-    if dirty == .Clean { return k.beside_has.any({ p => k.sel.could_fit(d, p, n) }) }
+priv fn Cascade.looks_inside(k: Cascade, d: dom.Dom, n: dom.NodeId) -> bool {
+    if k.is_still(d, n) { return k.beside_has.any({ p => k.sel.could_fit(d, p, n) }) }
     // `form:invalid` is about the controls in it.
     k.uses_has || d.nodes[n.i].tag is .Form | .Fieldset && (k.mentions(.Valid) || k.mentions(.Invalid))
 }

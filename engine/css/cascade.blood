@@ -67,6 +67,8 @@ pub struct Cascade {
     /// They have `:has()`, and these compounds have one that looks at siblings.
     priv uses_has: bool
     priv beside_has: Vec<Span>
+    /// What the last update looked into only because something in there moves by itself, which no selector asks about.
+    priv woken: Set<dom.NodeId> = Set.new()
     /// They have `:host-context()`, which looks at everything around a shadow tree.
     priv looks_out: bool
     priv has_slotted: bool

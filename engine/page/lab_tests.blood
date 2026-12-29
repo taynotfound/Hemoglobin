@@ -2441,6 +2441,25 @@ test "a picture painted in parts is the same as a new one" {
     }
 }
 
+test "of many things that move only those in view are painted" {
+    let l = played("""
+        <!DOCTYPE html><style>
+        body { margin: 0 } p { margin: 0; height: 70px } i { display: block; position: relative; width: 8px; height: 8px; background: red }
+        i::before { content: ''; position: absolute; inset: 0; background: inherit; opacity: 0.6; animation: 1s linear infinite pulse } @keyframes pulse { to { transform: scale(3); opacity: 0 } }
+        </style><body><script>document.body.innerHTML = "<p><i></i></p>".repeat(300)</script>
+        """)
+    for by in [0.0f32, 900.0] {
+        l.p.hear(.Wheel { x: 400.0, y: 300.0, dx: 0.0, dy: by, mods: 0 }, l.now)
+        l.run(1000.0)
+        l.said.clear()
+        let since = l.now
+        l.run(300.0)
+        // Of a view that was painted as a whole only what is different is sent, too.
+        let at = l.p.screen.painted
+        assert l.painted() > 0 && (at < since || at == std.f64.INFINITY) && l.wrong_pixels() == 0
+    }
+}
+
 test "random pages scroll in parts as if all of them were painted anew" {
     for seed in 1..25u64 {
         let l = played("${layout.random_page(seed)}<style>body { min-height: 2000px }</style>")

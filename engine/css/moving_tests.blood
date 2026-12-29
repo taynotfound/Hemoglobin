@@ -891,3 +891,19 @@ test "animations of scripts outlive the tables of styles, and may be there befor
     assert (p.style("a").opacity - 1.0).abs() < 0.001 && p.style("b").color == RED
     assert p.c.easing_of("linear(0, 0.2, 1)") == .Some(how.easing)
 }
+
+test "what moves by itself has nothing matched again, also if rules look inside of others" {
+    let p = paper("html\n div#a\n  p#b\n  p#c\n div#d")
+    let _ = p.sheet("#b { animation: go 1s linear infinite } @keyframes go { from { opacity: 0 } } div:has(.x) { width: 1px } p:has(+ .x) { width: 2px } div:has(+ .y) { width: 3px }")
+    let _ = p.at(0.0)
+    let _ = p.at(250.0)
+    assert near(p.style("b").opacity, 0.25) && p.c.cascade.m.subject == dom.NONE
+    // What really changes in there counts at the same moment, too.
+    p.d.set_attr(p.id("c"), "class", "x")
+    let _ = p.at(500.0)
+    assert near(p.style("b").opacity, 0.5) && p.style("a").width == wide(1.0) && p.style("b").width == wide(2.0)
+    p.d.set_attr(p.id("c"), "class", "")
+    p.d.set_attr(p.id("d"), "class", "y")
+    let _ = p.at(750.0)
+    assert near(p.style("b").opacity, 0.75) && p.style("a").width == wide(3.0) && p.style("b").width != wide(2.0)
+}

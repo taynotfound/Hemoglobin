@@ -465,6 +465,7 @@ priv fn Cascade.let_go(mut k: Cascade, i: u64) {
 
 /// Marks the elements that look different by now, so that the update comes by.
 pub fn Cascade.wake(mut k: Cascade, c: Css, mut d: dom.Dom) {
+    k.woken = Set.new()
     let i: u64 = 0
     while i < k.movers.len() {
         let n = k.movers[i].node
@@ -473,7 +474,14 @@ pub fn Cascade.wake(mut k: Cascade, c: Css, mut d: dom.Dom) {
             if d.is_element(n) && !k.movers[i].runs.is_empty() { i += 1 } else { k.let_go(i) }
             continue
         }
-        if k.movers[i].due <= c.now || c.still && k.movers[i].due < NEVER { mark_as(mut d, n, .Inside) }
+        if k.movers[i].due <= c.now || c.still && k.movers[i].due < NEVER {
+            let at = n
+            while at.is_some() && d.nodes[at.i].dirty == .Clean {
+                k.woken.insert(at)
+                at = if d.nodes[at.i].parent.is_some() { d.nodes[at.i].parent } else { d.nodes[at.i].host }
+            }
+            mark_as(mut d, n, .Inside)
+        }
         i += 1
     }
 }
